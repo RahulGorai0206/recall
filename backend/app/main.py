@@ -92,8 +92,7 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
             except Exception:
                 log.exception("Processing %s failed", task.item_id)
                 if x_cloudtasks_taskretrycount + 1 >= MAX_ATTEMPTS:
-                    store.update(task.uid, task.item_id, {
-                        "status": "failed", "error": "Something went wrong while reading this. Try again."})
+                    pipeline.give_up(task.uid, task.item_id, "Something went wrong while reading this. Try again.")
                     return {"ok": False}
                 raise HTTPException(503, "Will retry")
             return {"ok": True}
@@ -140,7 +139,7 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
                     pipeline.run(uid, iid)
                 except Exception:
                     log.exception("Processing failed")
-                    store.update(uid, iid, {"status": "failed", "error": "Something went wrong while reading this."})
+                    pipeline.give_up(uid, iid, "Something went wrong while reading this. Try again.")
             background.add_task(work)
             return
         import json
@@ -180,7 +179,7 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
             raise HTTPException(422, "content_type is required for uploads")
         iid = item_id(url)
         old = store.get(uid, iid)
-        if old and old["status"] in ("ready", "queued", "processing"):
+        if old and old["status"] in ("ready", "queued", "processing", "rereading"):
             return {"item": public(old), "duplicate": True}
         base = f"users/{uid}/{iid}"
         upload = body.mode == "upload"
@@ -213,6 +212,19 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
             item["status"] = "queued"
         return {"item": public(item)}
 
+    @app.post("/v1/items/{iid}/reread")
+    def reread(iid: str, uid: User, background: BackgroundTasks):
+        """Analyse a saved item again, for example to add the detailed descriptions to older items."""
+        item = load(uid, iid)
+        if item["status"] in ("queued", "processing", "rereading"):
+            return {"item": public(item)}
+        if item["status"] != "ready":
+            raise HTTPException(409, "Only saved items can be read again")
+        store.update(uid, iid, {"status": "rereading"})
+        enqueue(uid, iid, background)
+        item["status"] = "rereading"
+        return {"item": public(item)}
+
     @app.get("/v1/items")
     def items(uid: User, limit: Annotated[int, Query(ge=1, le=100)] = 50, before: float | None = None):
         return {"items": [public(i) for i in store.list_items(uid, limit, before)]}
@@ -222,6 +234,8 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
         item = load(uid, iid)
         has_media = item.get("media_path") and item["status"] != "waiting_upload"
         return {"item": public(item), "segments": item.get("segments") or [],
+                "description": item.get("description") or "", "scenes": item.get("scenes") or [],
+                "has_speech": item.get("has_speech", True),
                 "on_screen_text": item.get("on_screen_text") or [], "caption": item.get("caption") or "",
                 "media_url": media.view_link(item["media_path"]) if has_media else None,
                 "photo_urls": [media.view_link(p) for p in item.get("extra_paths", [])]}

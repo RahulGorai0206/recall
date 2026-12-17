@@ -15,8 +15,8 @@ def make_chunks(a: Analysis, caption: str) -> list[dict]:
     overview = [a.title, a.summary]
     if a.topics:
         overview.append("Topics: " + ", ".join(a.topics))
-    if a.visual_notes:
-        overview.append("Shown: " + a.visual_notes)
+    if not a.has_speech:
+        overview.append("No speech: the information is in the picture.")
     chunks = [{"start": 0, "text": "\n".join(overview)}]
 
     def pack(lines: list[tuple[int, str]], label: str = "") -> None:
@@ -34,7 +34,11 @@ def make_chunks(a: Analysis, caption: str) -> list[dict]:
         if buf:
             chunks.append({"start": start, "text": label + buf})
 
-    pack([(s.start, s.text) for s in a.segments])
+    pack([(0, a.description)], "Description: ")
+    # Each scene starts its own chunk, so a search match can jump to the moment it's shown.
+    for s in a.scenes:
+        pack([(s.start, s.description)], f"Shown at {s.start}s: ")
+    pack([(s.start, s.text) for s in a.segments], "Said: ")
     pack([(0, t) for t in a.on_screen_text], "On screen: ")
     pack([(0, caption)], "Caption: ")
     return chunks
@@ -50,11 +54,20 @@ class Pipeline:
         item = self.store.get(uid, item_id)
         if not item or item["status"] == "ready":
             return
-        self.store.update(uid, item_id, {"status": "processing", "error": None})
+        # A re-read that fails must leave the saved item as it was, not mark it as failed.
+        rereading = item["status"] == "rereading" or item.get("rereading", False)
+        self.store.update(uid, item_id, {"status": "processing", "error": None, "rereading": rereading})
         try:
             self._process(uid, item)
         except fallback.Unavailable as e:
-            self.store.update(uid, item_id, {"status": "failed", "error": str(e)})
+            self.give_up(uid, item_id, str(e))
+
+    def give_up(self, uid: str, item_id: str, error: str) -> None:
+        item = self.store.get(uid, item_id) or {}
+        if item.get("rereading"):
+            self.store.update(uid, item_id, {"status": "ready", "rereading": False, "error": "Couldn't read it again: " + error})
+        else:
+            self.store.update(uid, item_id, {"status": "failed", "error": error})
 
     def _process(self, uid: str, item: dict) -> None:
         caption, updates, youtube = item.get("caption") or "", {}, None
@@ -64,6 +77,10 @@ class Pipeline:
                 file = Path(tmp) / "media"
                 self.media.download(item["media_path"], file)
                 files.append((file, item["media_type"]))
+                for n, path in enumerate(item.get("extra_paths") or [], start=1):  # the other photos of a post
+                    extra = Path(tmp) / f"photo{n}"
+                    self.media.download(path, extra)
+                    files.append((extra, "image/jpeg"))
             elif youtube_id(item["url"]):
                 youtube = item["url"]
             else:
@@ -78,9 +95,10 @@ class Pipeline:
             c["embedding"] = v
         self.store.set_chunks(uid, item["id"], chunks)
         alive = self.store.update(uid, item["id"], updates | {
-            "status": "ready", "error": None, "title": a.title, "summary": a.summary,
+            "status": "ready", "error": None, "rereading": False, "title": a.title, "summary": a.summary,
             "topics": a.topics[:6], "language": a.language, "on_screen_text": a.on_screen_text,
-            "segments": [s.model_dump() for s in a.segments]})
+            "description": a.description, "has_speech": a.has_speech,
+            "scenes": [s.model_dump() for s in a.scenes], "segments": [s.model_dump() for s in a.segments]})
         if not alive:  # deleted while we were working
             self.store.delete(uid, item["id"])
 

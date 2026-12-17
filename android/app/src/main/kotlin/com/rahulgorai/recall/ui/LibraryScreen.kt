@@ -159,6 +159,7 @@ fun ItemCard(item: Item, sharedKey: String, onClick: () -> Unit, modifier: Modif
         when {
           item.failed -> item.error ?: "Couldn't save this"
           !item.ready && item.title.isEmpty() -> "Reading…"
+          item.rereading -> item.title
           else -> item.title
         },
         color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis,

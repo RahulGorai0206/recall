@@ -137,6 +137,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
   val reveal = remember { Animatable(0f) }
   LaunchedEffect(Unit) { reveal.animateTo(1f, tween(240, 90)) }
   val segments = detail?.segments.orEmpty()
+  val scenes = detail?.scenes.orEmpty()
   val active = if (now < 0) -1 else segments.indexOfLast { it.start <= now }
 
   Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -180,6 +181,10 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               Button({ vm.save(item.url); onBack() }, Modifier.padding(top = 12.dp)) { Text("Try again") }
             } else {
               Text(item.summary, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              if (item.rereading) Note("Reading it again for a detailed description…")
+              else if (item.ready && item.error != null) Note(item.error, error = true)
+              else if (item.ready && detail != null && detail?.description.isNullOrEmpty())
+                Note("Saved before detailed descriptions existed. Tap Read again to add one.")
             }
             FlowRow(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
               item.topics.forEach {
@@ -189,7 +194,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
                 )
               }
             }
-            Row(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
+            FlowRow(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
               FilledTonalButton({ context.startActivity(Intent(Intent.ACTION_VIEW, item.url.toUri())) }) {
                 Icon(Icons.Open, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Original")
               }
@@ -198,6 +203,21 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
                   Icon(Icons.Copy, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Storage link")
                 }
               }
+              if (item.ready) FilledTonalButton({
+                scope.launch {
+                  try {
+                    core.dao.put(listOf(core.api.reread(item.id).item))
+                  } catch (e: CancellationException) {
+                    throw e
+                  } catch (e: Exception) {
+                    problem = "Couldn't start reading it again: ${e.message}"
+                  }
+                }
+              }) { Icon(Icons.Retry, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Read again") }
+            }
+            detail?.description?.takeIf { it.isNotEmpty() }?.let {
+              Heading("Description")
+              Text(it, style = MaterialTheme.typography.bodyLarge)
             }
             problem?.let { Text(it, Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.error) }
             detail?.photo_urls?.takeIf { it.isNotEmpty() }?.let { photos ->
@@ -209,24 +229,30 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               Heading("On screen")
               Text(it.joinToString("\n"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }
-            if (segments.isNotEmpty()) Heading("Transcript")
+            if (scenes.isNotEmpty()) Heading("What's shown")
           }
       }
+      itemsIndexed(scenes, key = { i, _ -> "v$i" }, contentType = { _, _ -> "line" }) { i, s ->
+        // Photos number their scenes instead of timing them.
+        val label = if (item.isVideo) clock(s.start) else "${s.start + 1}"
+        TimedLine(label, s.description, now in s.start..s.end, playable, reveal.value) {
+          if (player == null) play(s.start) else { player.seekTo(s.start * 1000L); player.play() }
+        }
+      }
+      item(key = "transcript") {
+        Column(Modifier.graphicsLayer { alpha = reveal.value }.padding(horizontal = 20.dp)) {
+          if (segments.isNotEmpty()) Heading("Transcript")
+          else if (detail?.has_speech == false) {
+            Heading("Transcript")
+            Text("No one speaks in this video. Everything it shows is described above.",
+              color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+          }
+        }
+      }
       itemsIndexed(segments, key = { i, _ -> "s$i" }, contentType = { _, _ -> "line" }) { i, s ->
-        val glow = animateFloatAsState(if (i == active) 1f else 0f, label = "line")
-        val tint = MaterialTheme.colorScheme.primary
-        Row(
-          Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = playable) {
-              // Tapping a line plays from there, starting the video if it isn't loaded yet.
-              if (player == null) play(s.start) else { player.seekTo(s.start * 1000L); player.play() }
-            }
-            .graphicsLayer { alpha = reveal.value * (0.72f + 0.28f * glow.value) }
-            .padding(horizontal = 12.dp, vertical = 9.dp)
-        ) {
-          Text(clock(s.start), Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
-            color = if (i == active) tint else MaterialTheme.colorScheme.onSurfaceVariant)
-          Text(s.text, style = MaterialTheme.typography.bodyLarge)
+        // Tapping a line plays from there, starting the video if it isn't loaded yet.
+        TimedLine(clock(s.start), s.text, i == active, playable, reveal.value) {
+          if (player == null) play(s.start) else { player.seekTo(s.start * 1000L); player.play() }
         }
       }
     }
@@ -262,6 +288,27 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
     dismissButton = { TextButton({ confirm = false }) { Text("Keep") } },
   )
 }
+
+@Composable
+private fun TimedLine(time: String, text: String, active: Boolean, enabled: Boolean, reveal: Float, onClick: () -> Unit) {
+  val glow = animateFloatAsState(if (active) 1f else 0f, label = "line")
+  Row(
+    Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp))
+      .clickable(enabled = enabled, onClick = onClick)
+      .graphicsLayer { alpha = reveal * (0.72f + 0.28f * glow.value) }
+      .padding(horizontal = 12.dp, vertical = 9.dp)
+  ) {
+    Text(time, Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
+      color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, style = MaterialTheme.typography.bodyLarge)
+  }
+}
+
+@Composable
+private fun Note(text: String, error: Boolean = false) = Text(
+  text, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium,
+  color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+)
 
 @Composable
 private fun Heading(text: String) =

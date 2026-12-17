@@ -40,6 +40,8 @@ resource "google_firestore_field" "unindexed" {
     "items.on_screen_text" = ["items", "on_screen_text"]
     "items.caption"        = ["items", "caption"]
     "items.summary"        = ["items", "summary"]
+    "items.description"    = ["items", "description"]
+    "items.scenes"         = ["items", "scenes"]
   }
   database   = google_firestore_database.recall.name
   collection = each.value[0]

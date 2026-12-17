@@ -32,8 +32,10 @@ data class NewItem(
 @Serializable data class ItemBox(val item: Item)
 @Serializable data class ItemList(val items: List<Item>)
 @Serializable data class Segment(val start: Int, val text: String)
+@Serializable data class Scene(val start: Int, val end: Int = start, val description: String)
 @Serializable data class Detail(
   val item: Item, val segments: List<Segment> = emptyList(), val on_screen_text: List<String> = emptyList(),
+  val description: String = "", val scenes: List<Scene> = emptyList(), val has_speech: Boolean = true,
   val caption: String = "", val media_url: String? = null, val photo_urls: List<String> = emptyList(),
 )
 @Serializable data class Turn(val role: String, val text: String)
@@ -92,6 +94,7 @@ class Api(private val auth: Auth) {
   /** Succeeds only if the server accepts this account. */
   suspend fun checkAccess() { call<ItemList>("/v1/items?limit=1") }
   suspend fun detail(id: String): Detail = call("/v1/items/$id")
+  suspend fun reread(id: String): ItemBox = call("/v1/items/$id/reread", "POST")
   suspend fun delete(id: String) { withContext(Dispatchers.IO) { raw("/v1/items/$id", "DELETE", null) } }
   suspend fun ask(question: String, history: List<Turn>): Reply =
     call("/v1/chat", "POST", json.encodeToString(Question(question, history)))

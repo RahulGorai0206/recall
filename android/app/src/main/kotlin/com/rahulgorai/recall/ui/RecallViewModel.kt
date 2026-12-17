@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -85,7 +86,8 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     sync()
     while (true) {
       delay(4_000)
-      if (library.value.items.any { !it.ready && !it.failed }) sync()
+      // Reads the saved items directly: the library list isn't watched while an item is open.
+      if (core.dao.items().first().any { !it.ready && !it.failed }) sync()
     }
   }
 

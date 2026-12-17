@@ -151,13 +151,14 @@ def test_backup_only_trusts_platform_servers():
 
 
 def test_chunks_keep_every_word_and_start_times():
-    a = Analysis(title="T", summary="S", language="en", topics=[], on_screen_text=["MENU"], visual_notes="",
+    a = Analysis(title="T", summary="S", description="D", language="en", has_speech=True, topics=[],
+                 scenes=[], on_screen_text=["MENU"],
                  segments=[Segment(start=i * 5, text=f"line{i} " + "x" * 200) for i in range(20)])
     chunks = make_chunks(a, "y" * 2000)
     text = " ".join(c["text"] for c in chunks)
     assert all(f"line{i} " in text for i in range(20)) and text.count("y") == 2000
     assert all(len(c["text"]) <= CHUNK_CHARS + 20 for c in chunks)
-    starts = [c["start"] for c in chunks if c["text"].startswith("line")]
+    starts = [c["start"] for c in chunks if c["text"].startswith("Said: line")]
     assert starts == sorted(starts) and starts[1] > 0
 
 
@@ -233,3 +234,43 @@ def test_dev_mode_refuses_to_run_on_cloud_run(monkeypatch):
     monkeypatch.setenv("K_SERVICE", "api")
     with pytest.raises(RuntimeError):
         create_app(Settings(mode="dev"))
+
+
+def silent(scenes):
+    from app.ai import Scene
+    return Analysis(title="Folding a fitted sheet", summary="How to fold a fitted sheet.", language="none",
+                    description="Hands fold a white fitted sheet on a bed, in silence with soft music.",
+                    has_speech=False, topics=["home"], segments=[], on_screen_text=["Step 1"],
+                    scenes=[Scene(start=s, end=s + 4, description=d) for s, d in scenes])
+
+
+def test_silent_video_is_searchable_by_what_is_shown(tmp_path):
+    class Silent(FakeAI):
+        def analyse(self, **kw):
+            return silent([(0, "Hands tuck the four elastic corners into each other"), (6, "The sheet is folded into a neat square")])
+    c = TestClient(create_app(Settings(mode="dev"), ai=Silent(), media=LocalMedia(tmp_path, "http://t")))
+    iid = save(c)
+    d = c.get(f"/v1/items/{iid}", headers=H).json()
+    assert not d["has_speech"] and len(d["scenes"]) == 2 and d["description"].startswith("Hands fold")
+    r = c.post("/v1/chat", json={"question": "how are the elastic corners tucked"}, headers=H).json()
+    assert r["found"] and r["sources"][0]["start"] == 0
+    r = c.post("/v1/chat", json={"question": "neat square sheet folded"}, headers=H).json()
+    assert r["found"] and r["sources"][0]["start"] == 6
+
+
+def test_reread_adds_descriptions_and_keeps_the_item_if_it_fails(tmp_path):
+    class Flaky(FakeAI):
+        works = True
+        def analyse(self, **kw):
+            if not Flaky.works:
+                raise RuntimeError("down")
+            return silent([(0, "A blue kettle boils")])
+    c = TestClient(create_app(Settings(mode="dev"), ai=Flaky(), media=LocalMedia(tmp_path, "http://t")))
+    iid = save(c)
+    assert c.post(f"/v1/items/{iid}/reread", headers=H).json()["item"]["status"] == "rereading"
+    assert c.get(f"/v1/items/{iid}", headers=H).json()["scenes"][0]["description"] == "A blue kettle boils"
+    Flaky.works = False
+    c.post(f"/v1/items/{iid}/reread", headers=H)
+    item = c.get(f"/v1/items/{iid}", headers=H).json()["item"]
+    assert item["status"] == "ready" and item["title"] == "Folding a fitted sheet" and "again" in item["error"]
+    assert c.post("/v1/chat", json={"question": "blue kettle boils"}, headers=H).json()["found"]

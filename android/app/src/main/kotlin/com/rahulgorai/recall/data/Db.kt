@@ -36,6 +36,7 @@ data class Item(
 ) {
   val ready get() = status == "ready"
   val failed get() = status == "failed"
+  val rereading get() = status == "rereading"
   val isVideo get() = media_type?.startsWith("video/") == true
 }
 

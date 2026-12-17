@@ -13,7 +13,7 @@ os.environ.setdefault("DEV_URL", "http://10.0.2.2:8080")
 
 import uvicorn  # noqa: E402
 
-from app.ai import Analysis, Segment  # noqa: E402
+from app.ai import Analysis, Scene, Segment  # noqa: E402
 from app.links import canonical, item_id, source_of, youtube_id  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.pipeline import make_chunks  # noqa: E402
@@ -51,12 +51,16 @@ def seed(app) -> None:
             if not yt:
                 media.save(f"{base}/media", video, "video/mp4")
             a = Analysis(title=title, summary=" ".join(lines[:2]), language="English", topics=topics, on_screen_text=[],
-                         visual_notes="", segments=[Segment(start=i * 5, text=t) for i, t in enumerate(lines)])
+                         description=f"Sample video about {title.lower()}. " + " ".join(lines), has_speech=True,
+                         scenes=[Scene(start=i * 5, end=i * 5 + 4, description=f"Sample scene {i + 1}: {t}")
+                                 for i, t in enumerate(lines)],
+                         segments=[Segment(start=i * 5, text=t) for i, t in enumerate(lines)])
             store.put(uid, {"id": iid, "url": url, "source": source_of(url), "title": title, "summary": a.summary, "topics": topics,
                             "caption": "", "author": author, "duration": 24, "status": "ready", "error": None,
                             "media_path": None if yt else f"{base}/media", "media_type": None if yt else "video/mp4",
                             "thumb_path": f"{base}/thumb", "thumb_url": None, "created_at": time.time() - n * 3600,
-                            "segments": [s.model_dump() for s in a.segments], "on_screen_text": []})
+                            "segments": [s.model_dump() for s in a.segments], "on_screen_text": [],
+                            "description": a.description, "has_speech": True, "scenes": [s.model_dump() for s in a.scenes]})
             chunks = make_chunks(a, "")
             for c, v in zip(chunks, ai.embed_docs(title, [c["text"] for c in chunks])):
                 c["embedding"] = v
