@@ -36,15 +36,24 @@ class Auth(context: Context) {
       )
     )
 
+  // True only once the server has accepted the account, so a refused account never reaches the app.
   private val _signedIn = MutableStateFlow(devMode || firebase?.currentUser != null)
   val signedIn: StateFlow<Boolean> = _signedIn
-  val email: String get() = if (devMode) "Dev mode" else firebase?.currentUser?.email.orEmpty()
+  private val _denied = MutableStateFlow<String?>(null)
+  /** The account the server refused, to explain why the app didn't open. */
+  val denied: StateFlow<String?> = _denied
+  val email: String get() = if (devMode) "dev@localhost" else firebase?.currentUser?.email.orEmpty()
 
   init {
-    firebase?.addAuthStateListener { _signedIn.value = it.currentUser != null }
+    firebase?.addAuthStateListener { if (it.currentUser == null) _signedIn.value = false }
   }
 
+  fun markAllowed() { _denied.value = null; _signedIn.value = true }
+  fun markDenied(email: String) { _denied.value = email.ifEmpty { "This account" } }
+  fun clearDenied() { _denied.value = null }
+
   suspend fun signIn(activity: Activity) {
+    if (devMode) return // the local test server needs no Google account
     val auth = checkNotNull(firebase) { "Sign-in isn't set up in this build" }
     val option = GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_WEB_CLIENT_ID).build()
     val result = credentials.getCredential(activity, GetCredentialRequest(listOf(option))).credential
@@ -60,6 +69,7 @@ class Auth(context: Context) {
     if (devMode) "dev" else firebase?.currentUser?.getIdToken(false)?.await()?.token
 
   suspend fun signOut() {
+    _signedIn.value = false
     firebase?.signOut()
     runCatching { credentials.clearCredentialState(ClearCredentialStateRequest()) }
   }

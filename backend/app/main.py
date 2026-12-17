@@ -116,6 +116,8 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
         if not token:
             raise HTTPException(401, "Please sign in")
         if dev:
+            if os.getenv("DEV_DENY"):  # for trying the app's "no permission" screen
+                raise HTTPException(403, "This account isn't allowed to use this app")
             return "dev-user"
         from firebase_admin import auth
         fb = firebase()  # outside the try, so a setup error isn't reported as a bad sign-in

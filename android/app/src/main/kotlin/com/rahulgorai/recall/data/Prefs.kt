@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -14,6 +15,12 @@ private val Context.store by preferencesDataStore("settings")
 class Prefs(private val context: Context) {
   private val wifi = booleanPreferencesKey("wifi_only")
   private val updated = longPreferencesKey("downloader_updated")
+
+  private val theme = stringPreferencesKey("theme")
+
+  /** "system", "light" or "dark". */
+  val themeMode: Flow<String> = context.store.data.map { it[theme] ?: "system" }
+  suspend fun setThemeMode(v: String) { context.store.edit { it[theme] = v } }
 
   val wifiOnly: Flow<Boolean> = context.store.data.map { it[wifi] ?: true }
   suspend fun setWifiOnly(v: Boolean) { context.store.edit { it[wifi] = v } }

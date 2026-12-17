@@ -35,4 +35,8 @@ object Icons {
   val Check = line("check", "M5 12.5l4.5 4.5L19 7.5")
   val Play = line("play", "M8 5.5v13l10.5 -6.5z", fill = true)
   val Plus = line("plus", "M12 5v14", "M5 12h14")
+  val Share = line("share", "M12 15V4", "M8 8l4 -4 4 4", "M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2v-6")
+  val Lines = line("lines", "M5 7h14", "M5 12h14", "M5 17h9")
+  val Lock = line("lock", "M6 11h12v9H6z", "M9 11V8a3 3 0 0 1 6 0v3")
+  val SignOut = line("sign out", "M15 12H4", "M8 8l-4 4 4 4", "M13 5h5a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-5")
 }

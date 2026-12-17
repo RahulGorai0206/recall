@@ -16,7 +16,15 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+import com.rahulgorai.recall.recall
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -69,8 +77,21 @@ private val Type = Typography().run {
 
 @Composable
 fun RecallTheme(content: @Composable () -> Unit) {
+  val mode by LocalContext.current.recall.themeMode.collectAsState()
+  val dark = when (mode) {
+    "dark" -> true
+    "light" -> false
+    else -> isSystemInDarkTheme()
+  }
+  // Status and navigation bar icons follow the app's choice, not only the phone's.
+  val activity = LocalActivity.current as? ComponentActivity
+  DisposableEffect(activity, dark) {
+    val style = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
+    activity?.enableEdgeToEdge(style, style)
+    onDispose {}
+  }
   MaterialTheme(
-    colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+    colorScheme = if (dark) Dark else Light,
     motionScheme = MotionScheme.expressive(),
     typography = Type,
     shapes = Shapes(

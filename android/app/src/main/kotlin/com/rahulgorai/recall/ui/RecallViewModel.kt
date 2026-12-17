@@ -53,6 +53,11 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     private set
   private var nextId = 0
 
+  init {
+    // A conversation belongs to whoever was signed in. Forget it as soon as they sign out.
+    viewModelScope.launch { core.auth.signedIn.collect { if (!it) messages.clear() } }
+  }
+
   fun setFilter(source: String?) { filter.value = if (filter.value == source) null else source }
 
   suspend fun sync() {

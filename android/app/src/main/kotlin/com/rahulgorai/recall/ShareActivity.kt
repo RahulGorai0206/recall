@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -45,7 +44,7 @@ import kotlinx.coroutines.launch
 class ShareActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+
     val link = if (intent?.action == Intent.ACTION_SEND) findLink(intent.getStringExtra(Intent.EXTRA_TEXT)) else null
     val signedIn = recall.auth.signedIn.value
     if (link != null && signedIn && savedInstanceState == null) recall.scope.launch { recall.save(link) }

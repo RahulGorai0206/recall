@@ -47,6 +47,9 @@ class ApiException(val code: Int, message: String) : IOException(message) {
 }
 
 class Api(private val auth: Auth) {
+  /** Called when our server says this account isn't allowed. */
+  var onForbidden: (() -> Unit)? = null
+
   private val base = BuildConfig.API_URL.trimEnd('/')
   private val baseUrl = base.toHttpUrlOrNull()
   private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -76,6 +79,7 @@ class Api(private val auth: Auth) {
       val text = r.body.string()
       if (!r.isSuccessful) {
         val detail = runCatching { json.parseToJsonElement(text).jsonObject["detail"]?.jsonPrimitive?.content }.getOrNull()
+        if (r.code == 403) onForbidden?.invoke()
         throw ApiException(r.code, detail ?: "The server had a problem (${r.code})")
       }
       return text
@@ -85,6 +89,8 @@ class Api(private val auth: Auth) {
   suspend fun add(item: NewItem): Added = call("/v1/items", "POST", json.encodeToString(item))
   suspend fun uploaded(id: String): ItemBox = call("/v1/items/$id/uploaded", "POST")
   suspend fun items(): ItemList = call("/v1/items?limit=100")
+  /** Succeeds only if the server accepts this account. */
+  suspend fun checkAccess() { call<ItemList>("/v1/items?limit=1") }
   suspend fun detail(id: String): Detail = call("/v1/items/$id")
   suspend fun delete(id: String) { withContext(Dispatchers.IO) { raw("/v1/items/$id", "DELETE", null) } }
   suspend fun ask(question: String, history: List<Turn>): Reply =
