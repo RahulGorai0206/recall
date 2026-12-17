@@ -7,6 +7,10 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -137,6 +141,16 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
   // Everything under the picture fades in together, just after the picture starts to move. Nothing slides.
   val reveal = remember { Animatable(0f) }
   LaunchedEffect(Unit) { reveal.animateTo(1f, tween(240, 90)) }
+  // While the server reads the item, the text it will replace breathes gently. Read while drawing, so the
+  // pulse never rebuilds the page and scrolling stays smooth.
+  val working = item.rereading || (!item.ready && !item.failed)
+  val weight = animateFloatAsState(if (working) 1f else 0f, tween(500), label = "working")
+  // Runs only while reading (and while fading back), so an idle page draws nothing extra.
+  val pulse: androidx.compose.runtime.State<Float> =
+    if (working || weight.value > 0f) rememberInfiniteTransition(label = "pulse")
+      .animateFloat(0.4f, 0.75f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse")
+    else remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+  val fade: () -> Float = { reveal.value * (1f - weight.value * (1f - pulse.value)) }
   val segments = detail?.segments.orEmpty()
   val scenes = detail?.scenes.orEmpty()
   val active = if (now < 0) -1 else segments.indexOfLast { it.start <= now }
@@ -165,6 +179,9 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               context.startActivity(Intent(Intent.ACTION_VIEW, (item.url + if (start > 0) "&t=$start" else "").toUri()))
             }
           }
+          if (working && player == null) Shimmer(Modifier.fillMaxSize())
+          ReadingBadge(working, item.ready, // An item that already has a summary is being read again, whatever step the server is on.
+            if (item.rereading || item.summary.isNotEmpty()) "Reading again" else "Getting it ready", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp))
         }
         }
       }
@@ -182,8 +199,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               Button({ vm.save(item.url); onBack() }, Modifier.padding(top = 12.dp)) { Text("Try again") }
             } else {
               Text(item.summary, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              if (item.rereading) Note("Reading it again for a detailed description…")
-              else if (item.ready && item.error != null) Note(item.error, error = true)
+              if (item.ready && item.error != null) Note(item.error, error = true)
               else if (item.ready && detail != null && detail?.description.isNullOrEmpty())
                 Note("Saved before detailed descriptions existed. Tap Read again to add one.")
             }
@@ -213,11 +229,15 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
                 core.reread(item) { problem = "Couldn't start reading it again: $it" }
               }
             }
+            problem?.let { Text(it, Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.error) }
+          }
+      }
+      item(key = "details") {
+          Column(Modifier.graphicsLayer { alpha = fade() }.padding(horizontal = 20.dp)) {
             detail?.description?.takeIf { it.isNotEmpty() }?.let {
               Heading("Description")
               Text(it, style = MaterialTheme.typography.bodyLarge)
             }
-            problem?.let { Text(it, Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.error) }
             detail?.photo_urls?.takeIf { it.isNotEmpty() }?.let { photos ->
               LazyRow(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(photos) { AsyncImage(it, null, Modifier.size(150.dp, 190.dp).clip(RoundedCornerShape(18.dp)), contentScale = ContentScale.Crop) }
@@ -233,12 +253,12 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
       itemsIndexed(scenes, key = { i, _ -> "v$i" }, contentType = { _, _ -> "line" }) { i, s ->
         // Photos number their scenes instead of timing them.
         val label = if (item.isVideo) clock(s.start) else "${s.start + 1}"
-        TimedLine(label, s.description, now in s.start..s.end, playable, reveal.value) {
+        TimedLine(label, s.description, now in s.start..s.end, playable, fade) {
           if (player == null) play(s.start) else { player.seekTo(s.start * 1000L); player.play() }
         }
       }
       item(key = "transcript") {
-        Column(Modifier.graphicsLayer { alpha = reveal.value }.padding(horizontal = 20.dp)) {
+        Column(Modifier.graphicsLayer { alpha = fade() }.padding(horizontal = 20.dp)) {
           if (segments.isNotEmpty()) Heading("Transcript")
           else if (detail?.has_speech == false) {
             Heading("Transcript")
@@ -249,7 +269,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
       }
       itemsIndexed(segments, key = { i, _ -> "s$i" }, contentType = { _, _ -> "line" }) { i, s ->
         // Tapping a line plays from there, starting the video if it isn't loaded yet.
-        TimedLine(clock(s.start), s.text, i == active, playable, reveal.value) {
+        TimedLine(clock(s.start), s.text, i == active, playable, fade) {
           if (player == null) play(s.start) else { player.seekTo(s.start * 1000L); player.play() }
         }
       }
@@ -286,17 +306,64 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
 }
 
 @Composable
-private fun TimedLine(time: String, text: String, active: Boolean, enabled: Boolean, reveal: Float, onClick: () -> Unit) {
+private fun TimedLine(time: String, text: String, active: Boolean, enabled: Boolean, fade: () -> Float, onClick: () -> Unit) {
   val glow = animateFloatAsState(if (active) 1f else 0f, label = "line")
   Row(
     Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp))
       .clickable(enabled = enabled, onClick = onClick)
-      .graphicsLayer { alpha = reveal * (0.72f + 0.28f * glow.value) }
+      .graphicsLayer { alpha = fade() * (0.72f + 0.28f * glow.value) }
       .padding(horizontal = 12.dp, vertical = 9.dp)
   ) {
     Text(time, Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
       color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
     Text(text, style = MaterialTheme.typography.bodyLarge)
+  }
+}
+
+/**
+ * Sits on the picture while the server reads the item: a spinner, what's happening and how long it's taken,
+ * so a long read never looks stuck. When it finishes, it turns into a tick and "Updated" for a moment.
+ */
+@Composable
+private fun ReadingBadge(working: Boolean, ready: Boolean, label: String, modifier: Modifier) {
+  val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+  var done by remember { mutableStateOf(false) }
+  var wasWorking by remember { mutableStateOf(working) }
+  LaunchedEffect(working) {
+    if (wasWorking && !working && ready) {
+      done = true
+      haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
+      delay(2200)
+      done = false
+    }
+    wasWorking = working
+  }
+  var seconds by remember { mutableIntStateOf(0) }
+  LaunchedEffect(working) {
+    seconds = 0
+    while (working) { delay(1000); seconds++ }
+  }
+  androidx.compose.animation.AnimatedVisibility(
+    working || done, modifier,
+    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.85f),
+    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.85f),
+  ) {
+    Row(
+      Modifier.background(Color.Black.copy(alpha = 0.62f), CircleShape).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      androidx.compose.animation.AnimatedContent(done, label = "badge") { finished ->
+        if (finished) Icon(Icons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        else CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.25f), strokeWidth = 2.dp)
+      }
+      Spacer(Modifier.width(10.dp))
+      androidx.compose.animation.AnimatedContent(if (done) "Updated" else label, label = "badge text") {
+        Text(it, color = Color.White, style = MaterialTheme.typography.labelLarge)
+      }
+      if (!done && seconds > 0) Text(
+        "  ·  ${clock(seconds)}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelLarge,
+      )
+    }
   }
 }
 

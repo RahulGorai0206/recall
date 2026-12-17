@@ -13,7 +13,7 @@ os.environ.setdefault("DEV_URL", "http://10.0.2.2:8080")
 
 import uvicorn  # noqa: E402
 
-from app.ai import Analysis, Scene, Segment  # noqa: E402
+from app.ai import Analysis, FakeAI, Scene, Segment  # noqa: E402
 from app.links import canonical, item_id, source_of, youtube_id  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.pipeline import make_chunks  # noqa: E402
@@ -67,8 +67,16 @@ def seed(app) -> None:
             store.set_chunks(uid, iid, chunks)
 
 
+class SlowFakeAI(FakeAI):
+    """Takes as long as Gemini might, to see the app's waiting states. DEV_READ_SECONDS sets how long."""
+
+    def analyse(self, **kw):
+        time.sleep(float(os.environ["DEV_READ_SECONDS"]))
+        return super().analyse(**kw)
+
+
 if __name__ == "__main__":
-    app = create_app()
+    app = create_app(ai=SlowFakeAI() if os.getenv("DEV_READ_SECONDS") else None)
     seed(app)
     # 127.0.0.1 keeps it on this Mac; the emulator and `adb reverse` both still reach it.
     uvicorn.run(app, host=os.getenv("DEV_HOST", "127.0.0.1"), port=8080)

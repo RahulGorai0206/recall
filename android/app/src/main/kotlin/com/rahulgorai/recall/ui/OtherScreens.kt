@@ -50,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -225,7 +226,7 @@ private fun Rise(order: Int, content: @Composable () -> Unit) {
 fun SettingsScreen() {
   val core = LocalContext.current.recall
   val scope = rememberCoroutineScope()
-  val wifi by core.prefs.wifiOnly.collectAsStateWithLifecycle(true)
+  val wifi by core.prefs.wifiOnly.collectAsStateWithLifecycle(false)
   val theme by core.themeMode.collectAsStateWithLifecycle()
   var update by remember { mutableStateOf("Do this if downloads start failing") }
   var confirm by remember { mutableStateOf(false) }
@@ -240,11 +241,15 @@ fun SettingsScreen() {
     ) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         val email = core.auth.email
-        Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primary, CircleShape), Alignment.Center) {
-          Text(email.take(1).uppercase(), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimary)
+        val name = core.auth.name.ifEmpty { email }
+        // The Google profile photo, over the first letter of the name until it loads (or if there isn't one).
+        Box(Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), Alignment.Center) {
+          Text(name.take(1).uppercase(), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimary)
+          core.auth.photo?.let { coil3.compose.AsyncImage(it, "Profile photo", Modifier.matchParentSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
         }
         Column(Modifier.padding(start = 14.dp).weight(1f)) {
-          Text(email, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+          Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+          if (name != email) Text(email, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
           Text(
             if (core.auth.devMode) "Dev mode: local test server" else "Signed in with Google",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

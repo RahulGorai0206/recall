@@ -22,7 +22,7 @@ class Prefs(private val context: Context) {
   val themeMode: Flow<String> = context.store.data.map { it[theme] ?: "system" }
   suspend fun setThemeMode(v: String) { context.store.edit { it[theme] = v } }
 
-  val wifiOnly: Flow<Boolean> = context.store.data.map { it[wifi] ?: true }
+  val wifiOnly: Flow<Boolean> = context.store.data.map { it[wifi] ?: false }
   suspend fun setWifiOnly(v: Boolean) { context.store.edit { it[wifi] = v } }
   suspend fun downloaderUpdated(): Long = context.store.data.first()[updated] ?: 0L
   suspend fun setDownloaderUpdated(v: Long) { context.store.edit { it[updated] = v } }

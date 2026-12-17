@@ -186,7 +186,7 @@ fun Artwork(item: Item, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Shimmer(modifier: Modifier) {
+internal fun Shimmer(modifier: Modifier) {
   val x = rememberInfiniteTransition(label = "shimmer")
     .animateFloat(-1f, 2f, infiniteRepeatable(tween(1500), RepeatMode.Restart), label = "x")
   Box(modifier.drawBehind {

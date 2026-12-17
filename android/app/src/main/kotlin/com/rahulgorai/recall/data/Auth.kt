@@ -43,6 +43,9 @@ class Auth(context: Context) {
   /** The account the server refused, to explain why the app didn't open. */
   val denied: StateFlow<String?> = _denied
   val email: String get() = if (devMode) "dev@localhost" else firebase?.currentUser?.email.orEmpty()
+  /** The name and profile photo on the Google account. */
+  val name: String get() = if (devMode) "Dev user" else firebase?.currentUser?.displayName.orEmpty()
+  val photo: String? get() = if (devMode) null else firebase?.currentUser?.photoUrl?.toString()
 
   init {
     firebase?.addAuthStateListener { if (it.currentUser == null) _signedIn.value = false }
