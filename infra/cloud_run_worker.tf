@@ -18,7 +18,7 @@ resource "google_cloud_run_v2_service" "worker" {
     containers {
       image = local.image
       resources {
-        limits   = { cpu = "1", memory = "1Gi" }
+        limits   = { cpu = "500m", memory = "256Mi" }
         cpu_idle = true
       }
       dynamic "env" {
