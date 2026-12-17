@@ -72,14 +72,13 @@ fun SignInScreen() {
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen() {
   val core = LocalContext.current.recall
   val scope = rememberCoroutineScope()
   val wifi by core.prefs.wifiOnly.collectAsStateWithLifecycle(true)
   var update by remember { mutableStateOf("Do this if downloads start failing") }
   Column(Modifier.fillMaxSize().systemBarsPadding()) {
-    Row(Modifier.padding(4.dp)) { IconButton(onBack) { Icon(Icons.Back, "Back") } }
-    Text("Settings", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.displaySmall)
+    Text("Settings", Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), style = MaterialTheme.typography.displaySmall)
     Line("Download on Wi-Fi only", "Each reel uses data twice: once down, once up", { scope.launch { core.prefs.setWifiOnly(!wifi) } }) {
       Switch(wifi, { scope.launch { core.prefs.setWifiOnly(it) } })
     }

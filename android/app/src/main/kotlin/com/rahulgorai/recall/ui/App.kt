@@ -79,7 +79,6 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable data object Home : NavKey
-@Serializable data object Settings : NavKey
 @Serializable data class Open(val item: Item, val sharedKey: String? = null, val start: Int = 0) : NavKey
 
 /** Room the floating bar takes up above the system navigation bar. */
@@ -119,7 +118,6 @@ fun App() {
         predictivePopTransitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
         entryProvider = entryProvider {
           entry<Home> { HomeScreen(vm, { stack.add(it) }) }
-          entry<Settings> { SettingsScreen(::back) }
           entry<Open> { DetailScreen(it.item, it.sharedKey, it.start, vm, ::back) }
         },
       )
@@ -129,33 +127,37 @@ fun App() {
 
 @Composable
 private fun HomeScreen(vm: RecallViewModel, go: (NavKey) -> Unit) {
-  val pager = rememberPagerState { 2 }
+  val pager = rememberPagerState { Tabs.size }
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
   val ime = WindowInsets.ime
   val typing by remember(density) { derivedStateOf { ime.getBottom(density) > 0 } }
   var adding by remember { mutableStateOf(false) }
-  BackHandler(pager.currentPage == 1) { scope.launch { pager.animateScrollToPage(0) } }
+  // Back from Library or Settings returns to Chat before leaving the app.
+  BackHandler(pager.currentPage != 0) { scope.launch { pager.animateScrollToPage(0) } }
 
   Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
     HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
-      if (page == 0) LibraryScreen(vm, { go(Open(it, "lib-${it.id}")) }, { go(Settings) })
-      else AskScreen(vm) { go(Open(it.item, null, it.start)) }
+      when (page) {
+        0 -> AskScreen(vm) { go(Open(it.item, null, it.start)) }
+        1 -> LibraryScreen(vm, { go(Open(it, "lib-${it.id}")) }, { adding = true })
+        else -> SettingsScreen()
+      }
     }
     AnimatedVisibility(
       !typing, Modifier.align(Alignment.BottomCenter), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
-    ) { FloatingBar(pager) { adding = true } }
+    ) { FloatingBar(pager) }
   }
-  if (adding) PasteDialog({ adding = false }) { vm.save(it); adding = false; scope.launch { pager.animateScrollToPage(0) } }
+  if (adding) PasteDialog({ adding = false }) { vm.save(it); adding = false; scope.launch { pager.animateScrollToPage(1) } }
 }
 
 @Composable
-private fun FloatingBar(pager: PagerState, onAdd: () -> Unit) {
+private fun FloatingBar(pager: PagerState) {
   val scope = rememberCoroutineScope()
   val haptics = LocalHapticFeedback.current
   val keyboard = LocalSoftwareKeyboardController.current
-  val tab = 116.dp
-  Row(Modifier.navigationBarsPadding().padding(bottom = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+  val tab = 104.dp
+  Box(Modifier.navigationBarsPadding().padding(bottom = 14.dp)) {
     Box(
       Modifier.shadow(18.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.35f))
         .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape).padding(5.dp)
@@ -164,7 +166,7 @@ private fun FloatingBar(pager: PagerState, onAdd: () -> Unit) {
       Box(Modifier.graphicsLayer { translationX = (pager.currentPage + pager.currentPageOffsetFraction) * tab.toPx() }
         .size(tab, 50.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
       Row {
-        listOf("Library" to Icons.Library, "Ask" to Icons.Ask).forEachIndexed { i, (name, icon) ->
+        Tabs.forEachIndexed { i, (name, icon) ->
           val on by remember { derivedStateOf { pager.targetPage == i } }
           val color by androidx.compose.animation.animateColorAsState(
             if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, label = name)
@@ -181,13 +183,10 @@ private fun FloatingBar(pager: PagerState, onAdd: () -> Unit) {
         }
       }
     }
-    val touch = remember { MutableInteractionSource() }
-    Surface(
-      onAdd, Modifier.pressScale(touch, 0.88f).size(60.dp), shape = CircleShape, interactionSource = touch,
-      color = MaterialTheme.colorScheme.surfaceContainerHighest, shadowElevation = 10.dp,
-    ) { Box(contentAlignment = Alignment.Center) { Icon(Icons.Plus, "Add a link") } }
   }
 }
+
+private val Tabs = listOf("Chat" to Icons.Ask, "Library" to Icons.Library, "Settings" to Icons.Settings)
 
 @Composable
 private fun PasteDialog(onClose: () -> Unit, onSave: (String) -> Unit) {

@@ -71,7 +71,7 @@ import com.rahulgorai.recall.data.sourceOf
 import com.rahulgorai.recall.recall
 
 @Composable
-fun LibraryScreen(vm: RecallViewModel, onOpen: (Item) -> Unit, onSettings: () -> Unit) {
+fun LibraryScreen(vm: RecallViewModel, onOpen: (Item) -> Unit, onAdd: () -> Unit) {
   val lib by vm.library.collectAsStateWithLifecycle()
   val bars = WindowInsets.systemBars.asPaddingValues()
   PullToRefreshBox(vm.refreshing, vm::refresh, Modifier.fillMaxSize()) {
@@ -89,7 +89,7 @@ fun LibraryScreen(vm: RecallViewModel, onOpen: (Item) -> Unit, onSettings: () ->
         Column {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Library", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
-            IconButton(onSettings) { Icon(Icons.Settings, "Settings") }
+            IconButton(onAdd) { Icon(Icons.Plus, "Add a link") }
           }
           AnimatedVisibility(vm.offline != null) {
             Text(
@@ -125,7 +125,7 @@ private fun Empty() {
     Text("Save your first reel", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
     Spacer(Modifier.height(8.dp))
     Text(
-      "In Instagram, YouTube or Facebook, tap Share and choose “Save to Recall”. Or paste a link with the + button.",
+      "In Instagram, YouTube or Facebook, tap Share and choose “Save to Recall”. Or paste a link with the + above.",
       color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
     )
   }

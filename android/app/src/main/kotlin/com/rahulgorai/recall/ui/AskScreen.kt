@@ -87,13 +87,14 @@ fun AskScreen(vm: RecallViewModel, onOpen: (Source) -> Unit) {
 
   Column(Modifier.fillMaxSize().statusBarsPadding()) {
     Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("Ask", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
+      Text("Chat", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
       AnimatedVisibility(vm.messages.isNotEmpty()) { IconButton(vm::clearChat) { Icon(Icons.Retry, "Start a new chat") } }
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
+      // The prompts get the space to themselves: anything drawn over them would take their taps.
       if (count == 0) Starter(vm::ask)
       // Newest first and reversed, so it stays pinned to the bottom as the keyboard opens.
-      LazyColumn(
+      else LazyColumn(
         state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
