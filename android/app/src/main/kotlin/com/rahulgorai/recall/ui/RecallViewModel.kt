@@ -1,0 +1,111 @@
+package com.rahulgorai.recall.ui
+
+import android.app.Application
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.rahulgorai.recall.data.Item
+import com.rahulgorai.recall.data.Share
+import com.rahulgorai.recall.data.Source
+import com.rahulgorai.recall.data.Turn
+import com.rahulgorai.recall.recall
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+@Immutable
+data class Message(
+  val id: Int, val mine: Boolean, val text: String, val sources: List<Source> = emptyList(), val failed: Boolean = false,
+)
+
+@Immutable
+data class Library(
+  val items: List<Item> = emptyList(), val shares: List<Share> = emptyList(),
+  val sources: List<String> = emptyList(), val filter: String? = null, val loaded: Boolean = false,
+)
+
+class RecallViewModel(app: Application) : AndroidViewModel(app) {
+  private val core = app.recall
+  private val filter = MutableStateFlow<String?>(null)
+
+  val library = combine(core.dao.items(), core.dao.shares(), filter) { items, shares, f ->
+    Library(
+      items = if (f == null) items else items.filter { it.source == f },
+      shares = shares, sources = items.map { it.source }.distinct().sorted(), filter = f, loaded = true,
+    )
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Library())
+
+  var refreshing by mutableStateOf(false)
+    private set
+  var offline by mutableStateOf<String?>(null)
+    private set
+
+  val messages = mutableStateListOf<Message>()
+  var thinking by mutableStateOf(false)
+    private set
+  private var nextId = 0
+
+  fun setFilter(source: String?) { filter.value = if (filter.value == source) null else source }
+
+  suspend fun sync() {
+    try {
+      core.dao.replaceAll(core.api.items().items)
+      offline = null
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      offline = e.message ?: "Can't reach the server"
+    }
+  }
+
+  fun refresh() {
+    if (refreshing) return
+    viewModelScope.launch {
+      refreshing = true
+      sync()
+      refreshing = false
+    }
+  }
+
+  /** While something is being read on the server, check back every few seconds. */
+  suspend fun keepFresh() {
+    sync()
+    while (true) {
+      delay(4_000)
+      if (library.value.items.any { !it.ready && !it.failed }) sync()
+    }
+  }
+
+  fun save(url: String) { core.scope.launch { core.save(url) } }
+  fun dismiss(share: Share) { core.scope.launch { core.dao.deleteShare(share.url) } }
+
+  fun ask(question: String) {
+    val q = question.trim()
+    if (q.isEmpty() || thinking) return
+    val history = messages.filter { !it.failed }.takeLast(6).map { Turn(if (it.mine) "user" else "assistant", it.text.take(8000)) }
+    messages += Message(nextId++, true, q)
+    thinking = true
+    viewModelScope.launch {
+      val reply = try {
+        val r = core.api.ask(q, history)
+        Message(nextId++, false, r.answer, r.sources)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Message(nextId++, false, e.message ?: "Can't reach the server", failed = true)
+      }
+      thinking = false
+      messages += reply
+    }
+  }
+
+  fun clearChat() { messages.clear() }
+}

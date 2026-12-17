@@ -1,0 +1,235 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import fallback
+from app.ai import Analysis, FakeAI, Segment
+from app.config import Settings
+from app.links import canonical, item_id, source_of
+from app.main import create_app
+from app.media import LocalMedia
+from app.pipeline import CHUNK_CHARS, make_chunks
+from app.store import MemoryStore
+
+H = {"Authorization": "Bearer dev"}
+REEL = "https://www.instagram.com/reel/ABC123/?igsh=xyz"
+
+
+@pytest.fixture
+def client(tmp_path):
+    media = LocalMedia(tmp_path, "http://testserver")
+    return TestClient(create_app(Settings(mode="dev"), media=media))
+
+
+def save(client, url=REEL, caption="Paneer tikka needs 200g paneer and yogurt", **kw):
+    body = {"url": url, "mode": "upload", "content_type": "video/mp4", "caption": caption} | kw
+    r = client.post("/v1/items", json=body, headers=H).json()
+    up = r["upload"]
+    assert client.put(up["url"], content=b"video", headers=up["headers"]).status_code == 200
+    assert client.post(f"/v1/items/{r['item']['id']}/uploaded", headers=H).status_code == 200
+    return r["item"]["id"]
+
+
+def test_same_content_gets_one_id():
+    same = ["https://youtu.be/dQw4w9WgXcQ?si=abc", "https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=4",
+            "https://youtube.com/shorts/dQw4w9WgXcQ"]
+    assert len({item_id(u) for u in same}) == 1
+    assert item_id(REEL) == item_id("https://instagram.com/someone/reel/ABC123")
+    assert canonical("https://www.facebook.com/watch/?v=12&mibextid=z") == "https://www.facebook.com/watch/?v=12"
+
+
+def test_source_is_not_fooled_by_lookalike_hosts():
+    assert source_of("https://evilinstagram.com/reel/1") == "web"
+    assert source_of("https://instagram.com.evil.com/reel/1") == "web"
+
+
+@pytest.mark.parametrize("bad", ["file:///etc/passwd", "hello", "javascript:alert(1)"])
+def test_rejects_non_links(client, bad):
+    assert client.post("/v1/items", json={"url": bad, "mode": "link"}, headers=H).status_code == 422
+
+
+def test_every_public_route_needs_sign_in(client):
+    for method, path in [("get", "/v1/items"), ("get", "/v1/items/x"), ("get", "/v1/items/x/thumb"),
+                         ("delete", "/v1/items/x"), ("post", "/v1/items/x/uploaded")]:
+        assert getattr(client, method)(path).status_code == 401, path
+    assert client.post("/v1/chat", json={"question": "hi"}).status_code == 401
+    assert client.post("/v1/items", json={"url": REEL, "mode": "link"}).status_code == 401
+
+
+def test_upload_then_ask(client):
+    iid = save(client)
+    d = client.get(f"/v1/items/{iid}", headers=H).json()
+    assert d["item"]["status"] == "ready" and d["segments"]
+    assert client.get(d["media_url"]).content == b"video"
+    r = client.post("/v1/chat", json={"question": "how much paneer?"}, headers=H).json()
+    assert r["found"] and r["sources"][0]["item"]["id"] == iid
+    assert r["sources"][0]["item"]["url"].startswith("https://www.instagram.com/")
+    assert r["sources"][0]["item"]["media_uri"]
+
+
+def test_unknown_question_is_not_answered(client):
+    save(client)
+    r = client.post("/v1/chat", json={"question": "quantum entanglement"}, headers=H).json()
+    assert not r["found"] and r["sources"] == []
+
+
+def test_answer_without_valid_source_is_refused(tmp_path):
+    class Liar(FakeAI):
+        def answer(self, q, notes):
+            a = super().answer(q, notes)
+            a.found, a.answer, a.used = True, "Made up", [99]
+            return a
+    c = TestClient(create_app(Settings(mode="dev"), ai=Liar(), media=LocalMedia(tmp_path, "http://testserver")))
+    save(c)
+    r = c.post("/v1/chat", json={"question": "paneer"}, headers=H).json()
+    assert not r["found"] and "Made up" not in r["answer"]
+
+
+def test_sharing_twice_is_a_duplicate(client):
+    iid = save(client)
+    r = client.post("/v1/items", json={"url": REEL, "mode": "link"}, headers=H).json()
+    assert r["duplicate"] and r["item"]["id"] == iid and "upload" not in r
+    assert len(client.get("/v1/items", headers=H).json()["items"]) == 1
+
+
+def test_uploaded_before_file_arrives(client):
+    r = client.post("/v1/items", json={"url": REEL, "mode": "upload", "content_type": "video/mp4"}, headers=H).json()
+    assert client.post(f"/v1/items/{r['item']['id']}/uploaded", headers=H).status_code == 409
+
+
+def test_delete_removes_it_from_search(client):
+    iid = save(client)
+    assert client.delete(f"/v1/items/{iid}", headers=H).status_code == 204
+    assert client.get(f"/v1/items/{iid}", headers=H).status_code == 404
+    assert not client.post("/v1/chat", json={"question": "paneer"}, headers=H).json()["found"]
+
+
+def test_link_without_backup_fails_clearly_then_can_be_retried(client):
+    r = client.post("/v1/items", json={"url": REEL, "mode": "link"}, headers=H).json()
+    item = client.get(f"/v1/items/{r['item']['id']}", headers=H).json()["item"]
+    assert item["status"] == "failed" and "backup" in item["error"]
+    save(client)
+
+
+def test_backup_downloader(tmp_path, monkeypatch):
+    row = {"caption": "Goa beach guide", "ownerUsername": "traveller",
+           "videoUrl": "https://scontent.cdninstagram.com/v/a.mp4?x=1",
+           "displayUrl": "https://scontent.cdninstagram.com/v/a.jpg"}
+    monkeypatch.setattr(fallback, "lookup", lambda *a: fallback.parse(row))
+    monkeypatch.setattr(fallback, "fetch", lambda url, dest, n: (dest.write_bytes(b"x"), "image/jpeg")[1])
+    c = TestClient(create_app(Settings(mode="dev"), media=LocalMedia(tmp_path, "http://testserver")))
+    r = c.post("/v1/items", json={"url": REEL, "mode": "link"}, headers=H).json()
+    item = c.get(f"/v1/items/{r['item']['id']}", headers=H).json()["item"]
+    assert (item["status"], item["author"], item["media_type"]) == ("ready", "traveller", "video/mp4")
+    assert c.get(f"/v1/items/{item['id']}/thumb", headers=H).status_code == 200
+
+
+def test_every_photo_in_a_post_is_read_and_deleted(tmp_path, monkeypatch):
+    cdn = "https://scontent.cdninstagram.com/v/"
+    row = {"caption": "Menu", "ownerProfilePicUrl": cdn + "me.jpg", "images": [cdn + f"{i}.jpg" for i in range(3)]}
+    monkeypatch.setattr(fallback, "lookup", lambda *a: fallback.parse(row))
+    monkeypatch.setattr(fallback, "fetch", lambda url, dest, n: (dest.write_bytes(b"x"), "image/jpeg")[1])
+    seen = []
+
+    class Watching(FakeAI):
+        def analyse(self, *, files, youtube, caption):
+            seen.extend(files)
+            return super().analyse(files=files, youtube=youtube, caption=caption)
+    c = TestClient(create_app(Settings(mode="dev"), ai=Watching(), media=LocalMedia(tmp_path, "http://testserver")))
+    iid = c.post("/v1/items", json={"url": REEL, "mode": "link"}, headers=H).json()["item"]["id"]
+    assert len(seen) == 3 and len(c.get(f"/v1/items/{iid}", headers=H).json()["photo_urls"]) == 2
+    c.delete(f"/v1/items/{iid}", headers=H)
+    assert not [f for f in tmp_path.rglob("*") if f.is_file()]
+
+
+def test_backup_only_trusts_platform_servers():
+    assert fallback.is_cdn("https://video.xx.fbcdn.net/a.mp4")
+    for bad in ["http://video.fbcdn.net/a.mp4", "https://fbcdn.net.evil.com/a.mp4",
+                "https://169.254.169.254/", "https://evilfbcdn.net/a.mp4", None]:
+        assert not fallback.is_cdn(bad)
+
+
+def test_chunks_keep_every_word_and_start_times():
+    a = Analysis(title="T", summary="S", language="en", topics=[], on_screen_text=["MENU"], visual_notes="",
+                 segments=[Segment(start=i * 5, text=f"line{i} " + "x" * 200) for i in range(20)])
+    chunks = make_chunks(a, "y" * 2000)
+    text = " ".join(c["text"] for c in chunks)
+    assert all(f"line{i} " in text for i in range(20)) and text.count("y") == 2000
+    assert all(len(c["text"]) <= CHUNK_CHARS + 20 for c in chunks)
+    starts = [c["start"] for c in chunks if c["text"].startswith("line")]
+    assert starts == sorted(starts) and starts[1] > 0
+
+
+def test_temporary_failure_retries_then_gives_up(tmp_path):
+    class Down(FakeAI):
+        def analyse(self, **kw):
+            raise RuntimeError("down")
+    store = MemoryStore()
+    c = TestClient(create_app(Settings(mode="dev"), ai=Down(), store=store, media=LocalMedia(tmp_path, "http://t")))
+    store.put("u", {"id": "a", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "source": "youtube",
+                    "status": "queued", "created_at": time.time()})
+    body = {"uid": "u", "item_id": "a"}
+    assert c.post("/tasks/process", json=body).status_code == 503
+    assert c.post("/tasks/process", json=body, headers={"X-CloudTasks-TaskRetryCount": "4"}).status_code == 200
+    assert store.get("u", "a")["status"] == "failed"
+
+
+def prod(role):
+    return Settings(mode="prod", role=role, project="p", bucket="b", service_account="s@x", queue="q",
+                    worker_url="https://w", tasks_invoker="t@x", gemini_key="k",
+                    allowed_emails=frozenset({"me@example.com"}))
+
+
+def test_prod_services_expose_only_their_own_routes(tmp_path):
+    def paths(role):
+        app = create_app(prod(role), ai=FakeAI(), store=MemoryStore(), media=LocalMedia(tmp_path, ""))
+        return set(TestClient(app).app.openapi()["paths"])
+    assert paths("worker") == {"/health", "/tasks/process"}
+    assert "/tasks/process" not in paths("api") and not any("/dev/" in p for p in paths("api"))
+
+
+@pytest.mark.parametrize("claims,code", [
+    ({"uid": "1", "email": "Me@example.com", "email_verified": True}, 200),
+    ({"uid": "1", "email": "me@example.com", "email_verified": False}, 403),
+    ({"uid": "2", "email": "stranger@example.com", "email_verified": True}, 403)])
+def test_only_allowed_accounts_get_in(tmp_path, monkeypatch, claims, code):
+    from firebase_admin import auth
+    monkeypatch.setattr(auth, "verify_id_token", lambda t, app: claims)
+    c = TestClient(create_app(prod("api"), ai=FakeAI(), store=MemoryStore(), media=LocalMedia(tmp_path, "")))
+    assert c.get("/v1/items", headers=H).status_code == code
+
+
+def test_forged_token_is_rejected(tmp_path):
+    c = TestClient(create_app(prod("api"), ai=FakeAI(), store=MemoryStore(), media=LocalMedia(tmp_path, "")))
+    assert c.get("/v1/items", headers=H).status_code == 401
+
+
+@pytest.mark.parametrize("code,message,expect", [(400, "API key not valid.", "key isn't working"), (429, "Quota", "usage limit")])
+def test_gemini_problems_are_explained_in_chat(tmp_path, code, message, expect):
+    from google.genai.errors import ClientError
+
+    class Refused(FakeAI):
+        def embed_query(self, text):
+            raise ClientError(code, {"error": {"code": code, "message": message, "status": "X"}})
+    c = TestClient(create_app(Settings(mode="dev"), ai=Refused(), media=LocalMedia(tmp_path, "http://t")))
+    r = c.post("/v1/chat", json={"question": "hi"}, headers=H)
+    assert r.status_code == 503 and expect in r.json()["detail"]
+
+
+def test_pasted_key_is_trimmed(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "abc\n")
+    assert Settings().gemini_key == "abc"
+
+
+def test_forgotten_key_stops_startup():
+    import dataclasses
+    for field in ("gemini_key", "apify_token"):
+        with pytest.raises(RuntimeError, match="never provided"):
+            dataclasses.replace(prod("worker"), **{field: "KEY_NOT_PROVIDED"}).check()
+
+
+def test_dev_mode_refuses_to_run_on_cloud_run(monkeypatch):
+    monkeypatch.setenv("K_SERVICE", "api")
+    with pytest.raises(RuntimeError):
+        create_app(Settings(mode="dev"))

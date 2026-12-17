@@ -1,0 +1,11 @@
+# Copy to recall.properties and fill in. Never commit the copy.
+API_URL=https://recall-api-795562109685.us-central1.run.app
+FIREBASE_API_KEY=
+FIREBASE_APP_ID=
+FIREBASE_PROJECT_ID=
+GOOGLE_WEB_CLIENT_ID=
+# Your signing key for the release build
+KEYSTORE_FILE=
+KEYSTORE_PASSWORD=
+KEY_ALIAS=
+KEY_PASSWORD=

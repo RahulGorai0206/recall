@@ -1,0 +1,294 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
+package com.rahulgorai.recall.ui
+
+import android.content.ClipData
+import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
+import com.rahulgorai.recall.data.Detail
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
+import com.rahulgorai.recall.data.Item
+import com.rahulgorai.recall.recall
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+@Composable
+fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewModel, onBack: () -> Unit) {
+  val context = LocalContext.current
+  val core = context.recall
+  val scope = rememberCoroutineScope()
+  val clipboard = LocalClipboard.current
+  val cached by remember(first.id) { core.dao.item(first.id) }.collectAsStateWithLifecycle(first)
+  val item = cached ?: first
+  var detail by remember { mutableStateOf<Detail?>(null) }
+  var problem by remember { mutableStateOf<String?>(null) }
+  var confirm by remember { mutableStateOf(false) }
+  var now by remember { mutableIntStateOf(-1) }
+
+  LaunchedEffect(first.id, item.status) {
+    try {
+      detail = core.api.detail(first.id)
+      problem = null
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      problem = e.message
+    }
+  }
+
+  // Starting a video decoder is heavy, so it waits until the opening animation has landed.
+  val screen = LocalNavAnimatedContentScope.current.transition
+  var landed by remember { mutableStateOf(false) }
+  LaunchedEffect(screen) {
+    delay(120)
+    snapshotFlow { screen.isRunning }.first { !it }
+    landed = true
+  }
+  val url = detail?.media_url?.takeIf { landed && detail?.item?.isVideo == true }
+  // Keyed on having a link, not the link itself: a refreshed link must not restart playback.
+  val player = remember(url != null) {
+    url?.let {
+      ExoPlayer.Builder(context).build().apply {
+        setMediaItem(MediaItem.fromUri(it), start * 1000L)
+        prepare()
+        playWhenReady = true
+      }
+    }
+  }
+  DisposableEffect(player) { onDispose { player?.release() } }
+  LifecycleStartEffect(player) { onStopOrDispose { player?.pause() } }
+  LaunchedEffect(player) {
+    while (player != null) {
+      now = if (player.isPlaying || player.currentPosition > 0) (player.currentPosition / 1000).toInt() else -1
+      delay(250)
+    }
+  }
+
+  val heroHeight = with(androidx.compose.ui.platform.LocalDensity.current) {
+    LocalWindowInfo.current.containerSize.height.toDp() * if (item.source == "youtube") 0.34f else 0.56f
+  }
+  val segments = detail?.segments.orEmpty()
+  val active = if (now < 0) -1 else segments.indexOfLast { it.start <= now }
+
+  Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    LazyColumn(
+      Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp),
+    ) {
+      item(key = "hero") {
+        Box(
+          Modifier.fillMaxWidth().height(heroHeight).then(if (sharedKey != null) Modifier.sharedMedia(sharedKey) else Modifier)
+            .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp)).background(Color.Black)
+        ) {
+          Artwork(item, Modifier.fillMaxSize())
+          if (player != null) Video(player)
+          if (item.source == "youtube" && item.ready) {
+            IconButton(
+              { context.startActivity(Intent(Intent.ACTION_VIEW, (item.url + if (start > 0) "&t=$start" else "").toUri())) },
+              Modifier.align(Alignment.Center).size(72.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+            ) { Icon(Icons.Play, "Play on YouTube", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(32.dp)) }
+          }
+        }
+      }
+      item(key = "about") {
+        Entrance {
+          Column(Modifier.padding(horizontal = 20.dp).padding(top = 22.dp)) {
+            Text(
+              listOfNotNull(sourceName(item.source), item.author.ifEmpty { null }).joinToString("  ·  "),
+              style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(item.title.ifEmpty { if (item.failed) "Not saved yet" else "Reading…" }, style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(12.dp))
+            if (item.failed) {
+              Text(item.error ?: "Couldn't save this", color = MaterialTheme.colorScheme.error)
+              Button({ vm.save(item.url); onBack() }, Modifier.padding(top = 12.dp)) { Text("Try again") }
+            } else {
+              Text(item.summary, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            FlowRow(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+              item.topics.forEach {
+                Text(
+                  it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  modifier = Modifier.background(MaterialTheme.colorScheme.secondaryContainer, CircleShape).padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+              }
+            }
+            Row(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
+              FilledTonalButton({ context.startActivity(Intent(Intent.ACTION_VIEW, item.url.toUri())) }) {
+                Icon(Icons.Open, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Original")
+              }
+              item.media_uri?.let { uri ->
+                FilledTonalButton({ scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Storage link", uri))) } }) {
+                  Icon(Icons.Copy, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Storage link")
+                }
+              }
+            }
+            problem?.let { Text(it, Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.error) }
+            detail?.photo_urls?.takeIf { it.isNotEmpty() }?.let { photos ->
+              LazyRow(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(photos) { AsyncImage(it, null, Modifier.size(150.dp, 190.dp).clip(RoundedCornerShape(18.dp)), contentScale = ContentScale.Crop) }
+              }
+            }
+            detail?.on_screen_text?.takeIf { it.isNotEmpty() }?.let {
+              Heading("On screen")
+              Text(it.joinToString("\n"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            }
+            if (segments.isNotEmpty()) Heading("Transcript")
+          }
+        }
+      }
+      itemsIndexed(segments, key = { i, _ -> "s$i" }, contentType = { _, _ -> "line" }) { i, s ->
+        val glow = animateFloatAsState(if (i == active) 1f else 0f, label = "line")
+        val tint = MaterialTheme.colorScheme.primary
+        Row(
+          Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = player != null) { player?.seekTo(s.start * 1000L); player?.play() }
+            .graphicsLayer { alpha = 0.72f + 0.28f * glow.value }
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+        ) {
+          Text(clock(s.start), Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
+            color = if (i == active) tint else MaterialTheme.colorScheme.onSurfaceVariant)
+          Text(s.text, style = MaterialTheme.typography.bodyLarge)
+        }
+      }
+    }
+    Row(Modifier.statusBarsPadding().padding(8.dp)) {
+      val colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.5f), contentColor = Color.White)
+      IconButton(onBack, colors = colors) { Icon(Icons.Back, "Back") }
+      Spacer(Modifier.weight(1f))
+      IconButton({ confirm = true }, colors = colors) { Icon(Icons.Delete, "Delete") }
+    }
+  }
+
+  if (confirm) AlertDialog(
+    onDismissRequest = { confirm = false },
+    title = { Text("Delete this item?") },
+    text = { Text("This removes the video, its transcript and its search data. It can't be undone.") },
+    confirmButton = {
+      TextButton({
+        confirm = false
+        scope.launch {
+          try {
+            core.api.delete(item.id)
+            core.dao.deleteItem(item.id)
+            onBack()
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            problem = "Couldn't delete: ${e.message}"
+          }
+        }
+      }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+    },
+    dismissButton = { TextButton({ confirm = false }) { Text("Keep") } },
+  )
+}
+
+@Composable
+private fun Heading(text: String) =
+  Text(text, Modifier.padding(top = 28.dp, bottom = 8.dp), style = MaterialTheme.typography.titleLarge)
+
+/** Text arrives just after the picture has started to move, so the eye follows one thing at a time. */
+@Composable
+private fun Entrance(content: @Composable () -> Unit) {
+  var shown by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(Unit) { shown = true }
+  AnimatedVisibility(shown, enter = fadeIn(androidx.compose.animation.core.tween(280, 90)) + slideInVertically(androidx.compose.animation.core.spring(0.85f, 300f)) { it / 8 }) { content() }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun Video(player: ExoPlayer) {
+  // The picture stays up until the first frame is ready, so there's no black flash.
+  var ready by remember(player) { mutableStateOf(false) }
+  DisposableEffect(player) {
+    val l = object : Player.Listener { override fun onRenderedFirstFrame() { ready = true } }
+    player.addListener(l)
+    onDispose { player.removeListener(l) }
+  }
+  val alpha = animateFloatAsState(if (ready) 1f else 0f, label = "video")
+  AndroidView(
+    factory = {
+      // A TextureView moves and clips with the animation; the default surface would not.
+      (android.view.LayoutInflater.from(it).inflate(com.rahulgorai.recall.R.layout.player, null) as PlayerView).apply {
+        setShowNextButton(false); setShowPreviousButton(false)
+        hideController()
+      }
+    },
+    update = { it.player = player }, onRelease = { it.player = null },
+    modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value },
+  )
+}

@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Plain http is only for the local dev server. Release builds stay https-only. -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>

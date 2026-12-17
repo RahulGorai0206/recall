@@ -1,0 +1,111 @@
+"""Turn one saved link into a searchable item."""
+import tempfile
+from pathlib import Path
+
+from . import fallback
+from .ai import AI, Analysis
+from .links import youtube_id
+from .media import Media
+from .store import Store
+
+CHUNK_CHARS = 900
+
+
+def make_chunks(a: Analysis, caption: str) -> list[dict]:
+    overview = [a.title, a.summary]
+    if a.topics:
+        overview.append("Topics: " + ", ".join(a.topics))
+    if a.visual_notes:
+        overview.append("Shown: " + a.visual_notes)
+    chunks = [{"start": 0, "text": "\n".join(overview)}]
+
+    def pack(lines: list[tuple[int, str]], label: str = "") -> None:
+        start, buf = 0, ""
+        for at, text in lines:
+            text = text.strip()
+            while text:
+                piece, text = text[:CHUNK_CHARS], text[CHUNK_CHARS:]
+                if buf and len(buf) + len(piece) > CHUNK_CHARS:
+                    chunks.append({"start": start, "text": label + buf})
+                    buf = ""
+                if not buf:
+                    start = at
+                buf = f"{buf} {piece}".strip()
+        if buf:
+            chunks.append({"start": start, "text": label + buf})
+
+    pack([(s.start, s.text) for s in a.segments])
+    pack([(0, t) for t in a.on_screen_text], "On screen: ")
+    pack([(0, caption)], "Caption: ")
+    return chunks
+
+
+class Pipeline:
+    def __init__(self, store: Store, media: Media, ai: AI, apify_token: str, max_bytes: int) -> None:
+        self.store, self.media, self.ai = store, media, ai
+        self.apify_token, self.max_bytes = apify_token, max_bytes
+
+    def run(self, uid: str, item_id: str) -> None:
+        """Safe to run twice. Raises on temporary problems so the queue retries."""
+        item = self.store.get(uid, item_id)
+        if not item or item["status"] == "ready":
+            return
+        self.store.update(uid, item_id, {"status": "processing", "error": None})
+        try:
+            self._process(uid, item)
+        except fallback.Unavailable as e:
+            self.store.update(uid, item_id, {"status": "failed", "error": str(e)})
+
+    def _process(self, uid: str, item: dict) -> None:
+        caption, updates, youtube = item.get("caption") or "", {}, None
+        files: list[tuple[Path, str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            if item.get("media_path"):
+                file = Path(tmp) / "media"
+                self.media.download(item["media_path"], file)
+                files.append((file, item["media_type"]))
+            elif youtube_id(item["url"]):
+                youtube = item["url"]
+            else:
+                found = fallback.lookup(self.apify_token, item["source"], item["url"])
+                caption = caption or found.caption
+                updates = {"caption": caption, "author": item.get("author") or found.author}
+                updates |= self._save_found(found, f"users/{uid}/{item['id']}", Path(tmp), files)
+            a = self.ai.analyse(files=files, youtube=youtube, caption=caption)
+
+        chunks = make_chunks(a, caption)
+        for c, v in zip(chunks, self.ai.embed_docs(a.title, [c["text"] for c in chunks])):
+            c["embedding"] = v
+        self.store.set_chunks(uid, item["id"], chunks)
+        alive = self.store.update(uid, item["id"], updates | {
+            "status": "ready", "error": None, "title": a.title, "summary": a.summary,
+            "topics": a.topics[:6], "language": a.language, "on_screen_text": a.on_screen_text,
+            "segments": [s.model_dump() for s in a.segments]})
+        if not alive:  # deleted while we were working
+            self.store.delete(uid, item["id"])
+
+    def _save_found(self, found: fallback.Found, base: str, tmp: Path, files: list) -> dict:
+        """Store what the backup found. Every photo in a multi-photo post is kept and read."""
+        def keep(link: str, name: str, limit: int, mime: str | None = None) -> tuple[str, str]:
+            file = tmp / name
+            got = fallback.fetch(link, file, limit)
+            mime = mime or (got if got in ("image/jpeg", "image/png", "image/webp") else "image/jpeg")
+            self.media.save(f"{base}/{name}", file, mime)
+            return f"{base}/{name}", mime
+
+        if found.video:
+            path, mime = keep(found.video, "media", self.max_bytes, "video/mp4")
+            files.append((tmp / "media", mime))
+            saved = {"media_path": path, "media_type": mime}
+            if found.images:
+                saved["thumb_path"], _ = keep(found.images[0], "thumb", 10_000_000)
+            return saved
+        paths = []
+        for n, link in enumerate(found.images):
+            name = "media" if n == 0 else f"photo{n}"
+            paths.append(keep(link, name, 20_000_000))
+            files.append((tmp / name, paths[-1][1]))
+        if not paths:
+            return {}
+        return {"media_path": paths[0][0], "media_type": paths[0][1], "thumb_path": paths[0][0],
+                "extra_paths": [p for p, _ in paths[1:]]}

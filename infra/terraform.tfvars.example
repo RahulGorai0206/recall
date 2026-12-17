@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars and fill in. Don't put API keys here; see SETUP.md.
+project_id     = "my-recall-project"
+allowed_emails = ["you@gmail.com"]
+
+# use_apify       = true
+# app_sha1        = "AA:BB:..."
+# billing_account = "XXXXXX-XXXXXX-XXXXXX"
+# budget_amount   = 5

@@ -1,0 +1,246 @@
+package com.rahulgorai.recall.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rahulgorai.recall.data.Source
+
+private val Suggestions = listOf("What recipes have I saved?", "Summarise what I saved this week", "Which places were recommended?")
+
+@Composable
+fun AskScreen(vm: RecallViewModel, onOpen: (Source) -> Unit) {
+  val list = rememberLazyListState()
+  val count = vm.messages.size + if (vm.thinking) 1 else 0
+  LaunchedEffect(count) { if (count > 0) list.animateScrollToItem(0) }
+
+  Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text("Ask", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
+      AnimatedVisibility(vm.messages.isNotEmpty()) { IconButton(vm::clearChat) { Icon(Icons.Retry, "Start a new chat") } }
+    }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+      if (count == 0) Starter(vm::ask)
+      // Newest first and reversed, so it stays pinned to the bottom as the keyboard opens.
+      LazyColumn(
+        state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        if (vm.thinking) item(key = "thinking") { Thinking(Modifier.animateItem()) }
+        items(vm.messages.asReversed(), key = { it.id }, contentType = { it.mine }) { m ->
+          if (m.mine) Mine(m.text, Modifier.animateItem()) else Theirs(m, onOpen, Modifier.animateItem())
+        }
+      }
+    }
+    Composer(vm.thinking, vm::ask)
+  }
+}
+
+@Composable
+private fun Starter(onAsk: (String) -> Unit) {
+  Column(Modifier.padding(16.dp).padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text(
+      "Answers come only from what you've saved.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(bottom = 10.dp),
+    )
+    Suggestions.forEachIndexed { i, s ->
+      var shown by rememberSaveable { mutableStateOf(false) }
+      LaunchedEffect(Unit) { kotlinx.coroutines.delay(60L * i); shown = true }
+      AnimatedVisibility(shown, enter = fadeIn() + slideInVertically { it / 2 }) {
+        val touch = remember { MutableInteractionSource() }
+        Text(
+          s, style = MaterialTheme.typography.titleMedium,
+          modifier = Modifier.pressScale(touch).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(touch, null) { onAsk(s) }.padding(horizontal = 18.dp, vertical = 13.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun Mine(text: String, modifier: Modifier) = Box(modifier.fillMaxWidth(), Alignment.CenterEnd) {
+  Text(
+    text, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.bodyLarge,
+    modifier = Modifier.padding(start = 56.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+  )
+}
+
+@Composable
+private fun Theirs(m: Message, onOpen: (Source) -> Unit, modifier: Modifier) {
+  // The answer is wiped in from top to bottom, once. It survives scrolling away and back.
+  var done by rememberSaveable(m.id) { mutableStateOf(false) }
+  val reveal = remember { Animatable(if (done) 1f else 0f) }
+  LaunchedEffect(m.id) { if (!done) { reveal.animateTo(1f, tween(650, easing = LinearEasing)); done = true } }
+  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text(
+      m.text, style = MaterialTheme.typography.bodyLarge,
+      color = if (m.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+      modifier = Modifier.padding(end = 24.dp)
+        .graphicsLayer { compositingStrategy = if (reveal.value < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+        .drawWithContent {
+          drawContent()
+          if (reveal.value < 1f) {
+            val edge = reveal.value * 1.4f
+            drawRect(
+              Brush.verticalGradient((edge - 0.4f).coerceIn(0f, 1f) to Color.Black, edge.coerceIn(0.001f, 1f) to Color.Transparent),
+              blendMode = BlendMode.DstIn,
+            )
+          }
+        },
+    )
+    if (m.sources.isNotEmpty()) {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(m.sources, key = { it.item.id }) { SourceCard(it, "ask-${m.id}-${it.item.id}") { onOpen(it) } }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SourceCard(s: Source, key: String, onClick: () -> Unit) {
+  val touch = remember { MutableInteractionSource() }
+  Row(
+    Modifier.pressScale(touch).width(268.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainer)
+      .clickable(touch, null, onClick = onClick).padding(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.size(56.dp, 68.dp).clip(RoundedCornerShape(14.dp))) { Artwork(s.item, Modifier.fillMaxSize()) }
+    Column(Modifier.padding(horizontal = 12.dp)) {
+      Text(s.item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Text(
+        sourceName(s.item.source) + if (s.start > 0) "  ·  ${clock(s.start)}" else "",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
+private fun Thinking(modifier: Modifier) {
+  val t = rememberInfiniteTransition(label = "dots")
+  Row(modifier.padding(vertical = 10.dp), Arrangement.spacedBy(6.dp)) {
+    repeat(3) { i ->
+      val y = t.animateFloat(0f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse, StartOffset(i * 130)), label = "dot")
+      Box(Modifier.graphicsLayer { translationY = -y.value * 6.dp.toPx(); alpha = 0.4f + 0.6f * y.value }
+        .size(9.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+    }
+  }
+}
+
+@Composable
+private fun Composer(busy: Boolean, onSend: (String) -> Unit) {
+  var text by rememberSaveable { mutableStateOf("") }
+  val haptics = LocalHapticFeedback.current
+  val ready = text.isNotBlank() && !busy
+  fun send() {
+    if (!ready) return
+    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+    onSend(text)
+    text = ""
+  }
+  // Sits above the floating bar, or directly on the keyboard when that is open.
+  Box(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars.add(BarSpace))).padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Row(
+      Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(28.dp)).padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+      verticalAlignment = Alignment.Bottom,
+    ) {
+      BasicTextField(
+        text, { text = it.take(2000) }, Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 8.dp)
+          .onPreviewKeyEvent { e ->
+            // Physical keyboards: Enter sends, Shift+Enter starts a new line.
+            val enter = e.key == Key.Enter && !e.isShiftPressed
+            if (enter && e.type == KeyEventType.KeyDown) send()
+            enter
+          },
+        maxLines = 5,
+        textStyle = LocalTextStyle.current.merge(MaterialTheme.typography.bodyLarge).copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { send() }),
+        decorationBox = { field ->
+          if (text.isEmpty()) Text("Ask about anything you saved", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+          field()
+        },
+      )
+      val scale = androidx.compose.animation.core.animateFloatAsState(if (ready) 1f else 0.82f, androidx.compose.animation.core.spring(0.5f, 500f), label = "send")
+      IconButton(
+        ::send, enabled = ready,
+        modifier = Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value; alpha = if (ready) 1f else 0.5f }
+          .background(MaterialTheme.colorScheme.primary, CircleShape),
+      ) { Icon(Icons.Send, "Send", tint = MaterialTheme.colorScheme.onPrimary) }
+    }
+  }
+}
