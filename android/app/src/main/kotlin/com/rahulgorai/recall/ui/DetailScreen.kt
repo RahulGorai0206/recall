@@ -5,10 +5,9 @@ package com.rahulgorai.recall.ui
 import android.content.ClipData
 import android.content.Intent
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +53,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,12 +75,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.rahulgorai.recall.data.Detail
-import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import com.rahulgorai.recall.data.Item
 import com.rahulgorai.recall.recall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -108,20 +105,17 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
     }
   }
 
-  // Starting a video decoder is heavy, so it waits until the opening animation has landed.
-  val screen = LocalNavAnimatedContentScope.current.transition
-  var landed by remember { mutableStateOf(false) }
-  LaunchedEffect(screen) {
-    delay(120)
-    snapshotFlow { screen.isRunning }.first { !it }
-    landed = true
-  }
-  val url = detail?.media_url?.takeIf { landed && detail?.item?.isVideo == true }
+  // Nothing is streamed until you press Play.
+  val playable = item.isVideo && !item.failed
+  var playing by remember { mutableStateOf(false) }
+  var from by remember { mutableIntStateOf(start) }
+  fun play(at: Int = from) { from = at; playing = true }
+  val url = detail?.media_url?.takeIf { playing && playable }
   // Keyed on having a link, not the link itself: a refreshed link must not restart playback.
   val player = remember(url != null) {
     url?.let {
       ExoPlayer.Builder(context).build().apply {
-        setMediaItem(MediaItem.fromUri(it), start * 1000L)
+        setMediaItem(MediaItem.fromUri(it), from * 1000L)
         prepare()
         playWhenReady = true
       }
@@ -139,6 +133,9 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
   val heroHeight = with(androidx.compose.ui.platform.LocalDensity.current) {
     LocalWindowInfo.current.containerSize.height.toDp() * if (item.source == "youtube") 0.34f else 0.56f
   }
+  // Everything under the picture fades in together, just after the picture starts to move. Nothing slides.
+  val reveal = remember { Animatable(0f) }
+  LaunchedEffect(Unit) { reveal.animateTo(1f, tween(240, 90)) }
   val segments = detail?.segments.orEmpty()
   val active = if (now < 0) -1 else segments.indexOfLast { it.start <= now }
 
@@ -148,23 +145,29 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
       contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp),
     ) {
       item(key = "hero") {
+        // The outer box holds the final space, so the text below never moves while the picture animates
+        // inside it. Without it, the layout grows with the animation and pushes everything down.
+        Box(Modifier.fillMaxWidth().height(heroHeight)) {
         Box(
-          Modifier.fillMaxWidth().height(heroHeight).then(if (sharedKey != null) Modifier.sharedMedia(sharedKey) else Modifier)
+          Modifier.fillMaxSize().then(if (sharedKey != null) Modifier.sharedMedia(sharedKey) else Modifier)
             .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp)).background(Color.Black)
         ) {
           Artwork(item, Modifier.fillMaxSize())
           if (player != null) Video(player)
-          if (item.source == "youtube" && item.ready) {
-            IconButton(
-              { context.startActivity(Intent(Intent.ACTION_VIEW, (item.url + if (start > 0) "&t=$start" else "").toUri())) },
-              Modifier.align(Alignment.Center).size(72.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
-            ) { Icon(Icons.Play, "Play on YouTube", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(32.dp)) }
+          if (playable && player == null) {
+            if (playing) Loading(Modifier.align(Alignment.Center)) // waiting for the link
+            else PlayButton("Play", Modifier.align(Alignment.Center)) { play() }
           }
+          if (item.source == "youtube" && item.ready) {
+            PlayButton("Play on YouTube", Modifier.align(Alignment.Center)) {
+              context.startActivity(Intent(Intent.ACTION_VIEW, (item.url + if (start > 0) "&t=$start" else "").toUri()))
+            }
+          }
+        }
         }
       }
       item(key = "about") {
-        Entrance {
-          Column(Modifier.padding(horizontal = 20.dp).padding(top = 22.dp)) {
+          Column(Modifier.graphicsLayer { alpha = reveal.value }.padding(horizontal = 20.dp).padding(top = 22.dp)) {
             Text(
               listOfNotNull(sourceName(item.source), item.author.ifEmpty { null }).joinToString("  ·  "),
               style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary,
@@ -208,15 +211,17 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
             }
             if (segments.isNotEmpty()) Heading("Transcript")
           }
-        }
       }
       itemsIndexed(segments, key = { i, _ -> "s$i" }, contentType = { _, _ -> "line" }) { i, s ->
         val glow = animateFloatAsState(if (i == active) 1f else 0f, label = "line")
         val tint = MaterialTheme.colorScheme.primary
         Row(
           Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = player != null) { player?.seekTo(s.start * 1000L); player?.play() }
-            .graphicsLayer { alpha = 0.72f + 0.28f * glow.value }
+            .clickable(enabled = playable) {
+              // Tapping a line plays from there, starting the video if it isn't loaded yet.
+              if (player == null) play(s.start) else { player.seekTo(s.start * 1000L); player.play() }
+            }
+            .graphicsLayer { alpha = reveal.value * (0.72f + 0.28f * glow.value) }
             .padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
           Text(clock(s.start), Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
@@ -225,7 +230,8 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
         }
       }
     }
-    Row(Modifier.statusBarsPadding().padding(8.dp)) {
+    // Drawn above the expanding picture, so the buttons are there from the first frame.
+    Row(Modifier.aboveSharedMedia().statusBarsPadding().padding(8.dp)) {
       val colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.5f), contentColor = Color.White)
       IconButton(onBack, colors = colors) { Icon(Icons.Back, "Back") }
       Spacer(Modifier.weight(1f))
@@ -261,13 +267,19 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
 private fun Heading(text: String) =
   Text(text, Modifier.padding(top = 28.dp, bottom = 8.dp), style = MaterialTheme.typography.titleLarge)
 
-/** Text arrives just after the picture has started to move, so the eye follows one thing at a time. */
 @Composable
-private fun Entrance(content: @Composable () -> Unit) {
-  var shown by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(Unit) { shown = true }
-  AnimatedVisibility(shown, enter = fadeIn(androidx.compose.animation.core.tween(280, 90)) + slideInVertically(androidx.compose.animation.core.spring(0.85f, 300f)) { it / 8 }) { content() }
+private fun PlayButton(label: String, modifier: Modifier, onClick: () -> Unit) {
+  val touch = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+  IconButton(
+    onClick, modifier.pressScale(touch, 0.9f).size(72.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+    interactionSource = touch,
+  ) { Icon(Icons.Play, label, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(32.dp)) }
 }
+
+@Composable
+private fun Loading(modifier: Modifier) = CircularProgressIndicator(
+  modifier.size(48.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.25f), strokeWidth = 4.dp,
+)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -280,6 +292,7 @@ private fun Video(player: ExoPlayer) {
     onDispose { player.removeListener(l) }
   }
   val alpha = animateFloatAsState(if (ready) 1f else 0f, label = "video")
+  if (!ready) Box(Modifier.fillMaxSize(), Alignment.Center) { Loading(Modifier) }
   AndroidView(
     factory = {
       // A TextureView moves and clips with the animation; the default surface would not.

@@ -101,6 +101,18 @@ fun Modifier.sharedMedia(key: String): Modifier = composed {
   }
 }
 
+/** Draws above the picture that flies between screens, and fades with the screen it belongs to. */
+fun Modifier.aboveSharedMedia(): Modifier = composed {
+  val shared = LocalShared.current ?: return@composed this
+  val screen = LocalNavAnimatedContentScope.current
+  with(shared) {
+    with(screen) {
+      renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+        .animateEnterExit(enter = fadeIn(tween(200)), exit = fadeOut(tween(120)))
+    }
+  }
+}
+
 @Composable
 fun App() {
   val vm: RecallViewModel = viewModel()
