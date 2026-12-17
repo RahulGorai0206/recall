@@ -12,6 +12,9 @@ import coil3.request.crossfade
 import android.app.Activity
 import com.rahulgorai.recall.data.Api
 import com.rahulgorai.recall.data.Item
+import com.rahulgorai.recall.data.CachedDetail
+import com.rahulgorai.recall.data.Detail
+import com.rahulgorai.recall.data.ADD_DETAILS
 import kotlinx.coroutines.CancellationException
 import com.rahulgorai.recall.data.ApiException
 import com.rahulgorai.recall.data.Auth
@@ -31,13 +34,15 @@ import kotlinx.coroutines.launch
 
 val Context.recall: RecallApp get() = applicationContext as RecallApp
 
+private const val LINKS_LAST_MS = 50 * 60 * 1000L // the server's links last 60 minutes; keep a margin
+
 class RecallApp : Application(), SingletonImageLoader.Factory {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   val auth by lazy { Auth(this) }
   val api by lazy { Api(auth) }
   val prefs by lazy { Prefs(this) }
   val downloader by lazy { Downloader(this, prefs) }
-  val dao: RecallDao by lazy { Room.databaseBuilder(this, RecallDb::class.java, "recall.db").build().dao() }
+  val dao: RecallDao by lazy { Room.databaseBuilder(this, RecallDb::class.java, "recall.db").addMigrations(ADD_DETAILS).build().dao() }
 
   suspend fun save(url: String) {
     dao.put(Share(url))
@@ -107,6 +112,7 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
     removed += item.id
     scope.launch {
       dao.deleteItem(item.id)
+      dao.deleteDetail(item.id)
       try {
         api.delete(item.id)
       } catch (e: CancellationException) {
@@ -120,10 +126,46 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
     }
   }
 
+  // ---- Details, kept on the phone so items open instantly ----
+
+  private val detailJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+  private val prefetching = kotlinx.coroutines.sync.Mutex()
+
+  /** The saved copy, if any, and whether its video and photo links are still valid (they last an hour). */
+  suspend fun savedDetail(id: String): Pair<Detail, Boolean>? = dao.detail(id)?.let { saved ->
+    runCatching { detailJson.decodeFromString<Detail>(saved.json) }.getOrNull()
+      ?.let { it to (System.currentTimeMillis() - saved.fetchedAt < LINKS_LAST_MS) }
+  }
+
+  /** Fresh from the server, and saved for next time. */
+  suspend fun fetchDetail(id: String): Detail = api.detail(id).also {
+    dao.put(CachedDetail(id, detailJson.encodeToString(Detail.serializer(), it), System.currentTimeMillis()))
+  }
+
+  /**
+   * After the library refreshes, quietly fetch details that aren't saved yet or have changed since (for
+   * example after a re-read), so even a first open is instant. One at a time, and only one pass at once.
+   */
+  fun prefetch(items: List<Item>) {
+    if (!prefetching.tryLock()) return
+    scope.launch {
+      try {
+        for (item in items.filter { it.ready }) {
+          val saved = savedDetail(item.id)?.first?.item
+          val stale = saved == null || saved.title != item.title || saved.summary != item.summary || saved.status != item.status
+          if (stale) runCatching { fetchDetail(item.id) }.onFailure { if (it is CancellationException) throw it }
+        }
+      } finally {
+        prefetching.unlock()
+      }
+    }
+  }
+
   suspend fun signOut() {
     auth.signOut() // first, so the screen changes straight away
     WorkManager.getInstance(this).cancelAllWork()
     dao.clearItems()
+    dao.clearDetails()
     dao.clearShares()
   }
 

@@ -63,7 +63,9 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
 
   suspend fun sync() {
     try {
-      core.dao.replaceAll(core.withPending(core.api.items().items))
+      val items = core.withPending(core.api.items().items)
+      core.dao.replaceAll(items)
+      core.prefetch(items)
       offline = null
     } catch (e: CancellationException) {
       throw e

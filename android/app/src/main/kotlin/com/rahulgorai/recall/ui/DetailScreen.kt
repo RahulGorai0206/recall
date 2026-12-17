@@ -99,14 +99,23 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
   var confirm by remember { mutableStateOf(false) }
   var now by remember { mutableIntStateOf(-1) }
 
+  // The saved copy shows at once; a fresh one replaces it when it arrives.
+  var linksFresh by remember { mutableStateOf(false) }
+  // Loading signs wait a moment: a saved copy usually arrives first, and a flash of "loading" looks broken.
+  var slow by remember { mutableStateOf(false) }
+  LaunchedEffect(Unit) { delay(300); slow = true }
+  LaunchedEffect(first.id) {
+    core.savedDetail(first.id)?.let { (saved, fresh) -> if (detail == null) { detail = saved; linksFresh = fresh } }
+  }
   LaunchedEffect(first.id, item.status) {
     try {
-      detail = core.api.detail(first.id)
+      detail = core.fetchDetail(first.id)
+      linksFresh = true
       problem = null
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      problem = e.message
+      if (detail == null) problem = e.message // with a saved copy on screen, just keep showing it
     }
   }
 
@@ -115,7 +124,8 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
   var playing by remember { mutableStateOf(false) }
   var from by remember { mutableIntStateOf(start) }
   fun play(at: Int = from) { from = at; playing = true }
-  val url = detail?.media_url?.takeIf { playing && playable }
+  // An old copy's video link may have expired, so Play waits for the fresh one (with the spinner showing).
+  val url = detail?.media_url?.takeIf { playing && playable && linksFresh }
   // Keyed on having a link, not the link itself: a refreshed link must not restart playback.
   val player = remember(url != null) {
     url?.let {
@@ -180,7 +190,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
             }
           }
           if (working && player == null) Shimmer(Modifier.fillMaxSize())
-          val loadingDetails = detail == null && problem == null && !item.failed
+          val loadingDetails = slow && detail == null && problem == null && !item.failed
           Pill(loadingDetails && !working, "Loading details", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp))
           ReadingBadge(working, item.ready, // An item that already has a summary is being read again, whatever step the server is on.
             if (item.rereading || item.summary.isNotEmpty()) "Reading again" else "Getting it ready", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp))
@@ -237,7 +247,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
       item(key = "details") {
           // While the details are on their way (a sleeping server can take a few seconds), show their shape.
           androidx.compose.animation.AnimatedVisibility(
-            detail == null && problem == null && !item.failed,
+            slow && detail == null && problem == null && !item.failed,
             enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(tween(150)),
           ) { DetailsLoading() }
           Column(Modifier.graphicsLayer { alpha = fade() }.padding(horizontal = 20.dp)) {
@@ -245,7 +255,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               Heading("Description")
               Text(it, style = MaterialTheme.typography.bodyLarge)
             }
-            detail?.photo_urls?.takeIf { it.isNotEmpty() }?.let { photos ->
+            detail?.photo_urls?.takeIf { linksFresh && it.isNotEmpty() }?.let { photos ->
               LazyRow(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(photos) { AsyncImage(it, null, Modifier.size(150.dp, 190.dp).clip(RoundedCornerShape(18.dp)), contentScale = ContentScale.Crop) }
               }

@@ -57,6 +57,17 @@ class Converters {
   @TypeConverter fun split(v: String): List<String> = v.split("\n").filter { it.isNotEmpty() }
 }
 
+/** An item's full details as last fetched, so it opens instantly. The JSON is the server's own reply. */
+@Entity(tableName = "details")
+data class CachedDetail(@PrimaryKey val id: String, val json: String, val fetchedAt: Long)
+
+/** Version 1 had no details table. Adding one keeps saved items and pending shares. */
+val ADD_DETAILS = object : androidx.room.migration.Migration(1, 2) {
+  override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    db.execSQL("CREATE TABLE IF NOT EXISTS `details` (`id` TEXT NOT NULL, `json` TEXT NOT NULL, `fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+  }
+}
+
 @Dao
 interface RecallDao {
   @Query("SELECT * FROM items ORDER BY created_at DESC") fun items(): Flow<List<Item>>
@@ -78,9 +89,15 @@ interface RecallDao {
   suspend fun stage(url: String, stage: Stage, progress: Float = 0f, error: String? = null)
   @Query("DELETE FROM shares WHERE url = :url") suspend fun deleteShare(url: String)
   @Query("DELETE FROM shares") suspend fun clearShares()
+
+  @Query("SELECT * FROM details WHERE id = :id") suspend fun detail(id: String): CachedDetail?
+  @Query("SELECT id FROM details") suspend fun detailIds(): List<String>
+  @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(detail: CachedDetail)
+  @Query("DELETE FROM details WHERE id = :id") suspend fun deleteDetail(id: String)
+  @Query("DELETE FROM details") suspend fun clearDetails()
 }
 
-@Database(entities = [Item::class, Share::class], version = 1, exportSchema = false)
+@Database(entities = [Item::class, Share::class, CachedDetail::class], version = 2, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class RecallDb : RoomDatabase() {
   abstract fun dao(): RecallDao

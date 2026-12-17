@@ -179,9 +179,14 @@ fun ItemCard(item: Item, sharedKey: String, onClick: () -> Unit, modifier: Modif
 @Composable
 fun Artwork(item: Item, modifier: Modifier = Modifier) {
   val base = sourceColor(item.source)
-  val thumb = LocalContext.current.recall.api.thumb(item)
+  val context = LocalContext.current
+  val thumb = context.recall.api.thumb(item)
+  // One full-size copy in memory, shared by the card and the enlarged picture, so opening never reloads it.
+  val request = remember(thumb) {
+    thumb?.let { coil3.request.ImageRequest.Builder(context).data(it).size(coil3.size.Size.ORIGINAL).build() }
+  }
   Box(modifier.background(Brush.linearGradient(listOf(lerp(base, Color.White, 0.12f), lerp(base, Color.Black, 0.55f))))) {
-    if (thumb != null) AsyncImage(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    if (request != null) AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
   }
 }
 
