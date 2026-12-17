@@ -180,6 +180,8 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
             }
           }
           if (working && player == null) Shimmer(Modifier.fillMaxSize())
+          val loadingDetails = detail == null && problem == null && !item.failed
+          Pill(loadingDetails && !working, "Loading details", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp))
           ReadingBadge(working, item.ready, // An item that already has a summary is being read again, whatever step the server is on.
             if (item.rereading || item.summary.isNotEmpty()) "Reading again" else "Getting it ready", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp))
         }
@@ -233,6 +235,11 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
           }
       }
       item(key = "details") {
+          // While the details are on their way (a sleeping server can take a few seconds), show their shape.
+          androidx.compose.animation.AnimatedVisibility(
+            detail == null && problem == null && !item.failed,
+            enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(tween(150)),
+          ) { DetailsLoading() }
           Column(Modifier.graphicsLayer { alpha = fade() }.padding(horizontal = 20.dp)) {
             detail?.description?.takeIf { it.isNotEmpty() }?.let {
               Heading("Description")
@@ -385,6 +392,44 @@ private fun Action(
     }
     Spacer(Modifier.width(8.dp))
     androidx.compose.animation.AnimatedContent(label, label = "label") { Text(it) }
+  }
+}
+
+/** A small spinner and label on the picture, in the same style as the reading badge. */
+@Composable
+private fun Pill(visible: Boolean, label: String, modifier: Modifier) =
+  androidx.compose.animation.AnimatedVisibility(
+    visible, modifier,
+    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.85f),
+    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.85f),
+  ) {
+    Row(
+      Modifier.background(Color.Black.copy(alpha = 0.62f), CircleShape).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.25f), strokeWidth = 2.dp)
+      Spacer(Modifier.width(10.dp))
+      Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+  }
+
+/** Grey lines shaped like the description and scenes, with a light sweep across them. */
+@Composable
+private fun DetailsLoading() {
+  val bar = MaterialTheme.colorScheme.surfaceContainerHighest
+  Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 28.dp)) {
+    Box {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        @Composable fun line(width: Float, height: Int = 14) =
+          Box(Modifier.fillMaxWidth(width).height(height.dp).clip(RoundedCornerShape(7.dp)).background(bar))
+        line(0.42f, 20)
+        listOf(1f, 0.96f, 1f, 0.7f).forEach { line(it) }
+        Spacer(Modifier.height(14.dp))
+        line(0.36f, 20)
+        listOf(0.92f, 0.8f, 0.88f).forEach { line(it) }
+      }
+      Shimmer(Modifier.matchParentSize().clip(RoundedCornerShape(7.dp)))
+    }
   }
 }
 
