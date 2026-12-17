@@ -279,6 +279,14 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
     if dev:
         from fastapi.responses import FileResponse
 
+        if slow := float(os.getenv("DEV_SLOW", "0")):  # pretend to be a Cloud Run service waking up
+            @app.middleware("http")
+            async def wake_slowly(request: Request, call_next):
+                if request.method in ("POST", "DELETE") and request.url.path.startswith("/v1/"):
+                    import asyncio
+                    await asyncio.sleep(slow)
+                return await call_next(request)
+
         @app.put("/dev/media/{path:path}")
         async def dev_put(path: str, request: Request):
             f = media.file(path)

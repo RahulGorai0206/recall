@@ -77,6 +77,7 @@ import coil3.compose.AsyncImage
 import com.rahulgorai.recall.data.Detail
 import com.rahulgorai.recall.data.Item
 import com.rahulgorai.recall.recall
+import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -195,25 +196,22 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               }
             }
             FlowRow(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-              FilledTonalButton({ context.startActivity(Intent(Intent.ACTION_VIEW, item.url.toUri())) }) {
-                Icon(Icons.Open, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Original")
-              }
+              Action(Icons.Open, "Original") { context.startActivity(Intent(Intent.ACTION_VIEW, item.url.toUri())) }
               item.media_uri?.let { uri ->
-                FilledTonalButton({ scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Storage link", uri))) } }) {
-                  Icon(Icons.Copy, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Storage link")
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) { if (copied) { delay(1600); copied = false } }
+                Action(if (copied) Icons.Check else Icons.Copy, if (copied) "Copied" else "Storage link") {
+                  copied = true
+                  scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Storage link", uri))) }
                 }
               }
-              if (item.ready) FilledTonalButton({
-                scope.launch {
-                  try {
-                    core.dao.put(listOf(core.api.reread(item.id).item))
-                  } catch (e: CancellationException) {
-                    throw e
-                  } catch (e: Exception) {
-                    problem = "Couldn't start reading it again: ${e.message}"
-                  }
-                }
-              }) { Icon(Icons.Retry, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Read again") }
+              // Responds on the tap itself: the screen changes first, and the server catches up.
+              if (item.ready || item.rereading) Action(
+                Icons.Retry, if (item.rereading) "Reading again" else "Read again", busy = item.rereading, enabled = item.ready,
+              ) {
+                problem = null
+                core.reread(item) { problem = "Couldn't start reading it again: $it" }
+              }
             }
             detail?.description?.takeIf { it.isNotEmpty() }?.let {
               Heading("Description")
@@ -272,15 +270,13 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
     confirmButton = {
       TextButton({
         confirm = false
-        scope.launch {
-          try {
-            core.api.delete(item.id)
-            core.dao.deleteItem(item.id)
-            onBack()
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            problem = "Couldn't delete: ${e.message}"
+        // Leave and remove the card at once; the server is told in the background.
+        val gone = item
+        val app = context.applicationContext
+        onBack()
+        core.delete(gone) { why ->
+          android.os.Handler(android.os.Looper.getMainLooper()).post {
+            Toast.makeText(app, "Couldn't delete \"${gone.title}\": $why", Toast.LENGTH_LONG).show()
           }
         }
       }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
@@ -301,6 +297,27 @@ private fun TimedLine(time: String, text: String, active: Boolean, enabled: Bool
     Text(time, Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
       color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
     Text(text, style = MaterialTheme.typography.bodyLarge)
+  }
+}
+
+/** A button that reacts on touch: it sinks, buzzes, and can show a spinner while work goes on. */
+@Composable
+private fun Action(
+  icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, busy: Boolean = false, enabled: Boolean = true,
+  onClick: () -> Unit,
+) {
+  val touch = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+  val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+  FilledTonalButton(
+    { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.ContextClick); onClick() },
+    Modifier.pressScale(touch, 0.94f), enabled = enabled || busy, interactionSource = touch,
+  ) {
+    androidx.compose.animation.AnimatedContent(busy to icon, label = "icon") { (spinning, glyph) ->
+      if (spinning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+      else Icon(glyph, null, Modifier.size(18.dp))
+    }
+    Spacer(Modifier.width(8.dp))
+    androidx.compose.animation.AnimatedContent(label, label = "label") { Text(it) }
   }
 }
 

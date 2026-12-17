@@ -11,6 +11,8 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import android.app.Activity
 import com.rahulgorai.recall.data.Api
+import com.rahulgorai.recall.data.Item
+import kotlinx.coroutines.CancellationException
 import com.rahulgorai.recall.data.ApiException
 import com.rahulgorai.recall.data.Auth
 import com.rahulgorai.recall.data.Downloader
@@ -73,9 +75,54 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
     auth.markDenied(who)
   }
 
+  // Changes shown before the server has confirmed them. A refresh that started earlier mustn't undo them.
+  private val shown = java.util.concurrent.ConcurrentHashMap<String, Item>()
+  private val removed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+  /** The server's list, with changes still on their way to it kept as shown. */
+  fun withPending(fromServer: List<Item>): List<Item> =
+    fromServer.filterNot { it.id in removed }.map { shown[it.id] ?: it }
+
+  /** Shows "reading again" at once; puts the item back if the server refuses. */
+  fun reread(item: Item, onError: (String) -> Unit) {
+    val now = item.copy(status = "rereading", error = null)
+    shown[item.id] = now
+    scope.launch {
+      dao.put(listOf(now))
+      try {
+        dao.put(listOf(api.reread(item.id).item))
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        dao.put(listOf(item))
+        onError(e.message ?: "Can't reach the server")
+      } finally {
+        shown.remove(item.id)
+      }
+    }
+  }
+
+  /** Removes the card at once; puts it back if the server can't delete it. */
+  fun delete(item: Item, onError: (String) -> Unit) {
+    removed += item.id
+    scope.launch {
+      dao.deleteItem(item.id)
+      try {
+        api.delete(item.id)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        dao.put(listOf(item))
+        onError(e.message ?: "Can't reach the server")
+      } finally {
+        removed -= item.id
+      }
+    }
+  }
+
   suspend fun signOut() {
+    auth.signOut() // first, so the screen changes straight away
     WorkManager.getInstance(this).cancelAllWork()
-    auth.signOut()
     dao.clearItems()
     dao.clearShares()
   }
