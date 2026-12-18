@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rahulgorai.recall.data.Source
+import kotlinx.coroutines.launch
 
 private val Suggestions = listOf("What recipes have I saved?", "Summarise what I saved this week", "Which places were recommended?")
 
@@ -133,11 +135,48 @@ private fun Starter(onAsk: (String) -> Unit) {
 
 @Composable
 private fun Mine(text: String, modifier: Modifier) = Box(modifier.fillMaxWidth(), Alignment.CenterEnd) {
-  Text(
-    text, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.bodyLarge,
-    modifier = Modifier.padding(start = 56.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
-      .padding(horizontal = 16.dp, vertical = 10.dp),
-  )
+  Copyable(text, Modifier.padding(start = 56.dp)) {
+    Text(
+      text, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.bodyLarge,
+      modifier = Modifier.background(MaterialTheme.colorScheme.primary, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
+        .padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+  }
+}
+
+/**
+ * Press and hold to copy: the message sinks a little, the phone gives a short buzz, and a Copy menu opens.
+ * Android 13 and later confirm the copy themselves; older versions get a short note.
+ */
+@Composable
+private fun Copyable(text: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+  val haptics = LocalHapticFeedback.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  val touch = remember { MutableInteractionSource() }
+  var open by remember { mutableStateOf(false) }
+  Box(
+    modifier.pressScale(touch, 0.97f).combinedClickable(
+      interactionSource = touch, indication = null, onClickLabel = null, onLongClickLabel = "Copy",
+      onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); open = true },
+      onClick = {},
+    )
+  ) {
+    content()
+    androidx.compose.material3.DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp)) {
+      androidx.compose.material3.DropdownMenuItem(
+        text = { Text("Copy") }, leadingIcon = { Icon(Icons.Copy, null) },
+        onClick = {
+          open = false
+          scope.launch {
+            clipboard.setClipEntry(androidx.compose.ui.platform.ClipEntry(android.content.ClipData.newPlainText("Recall", text)))
+          }
+          if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+        },
+      )
+    }
+  }
 }
 
 @Composable
@@ -147,6 +186,7 @@ private fun Theirs(m: Message, onOpen: (Source) -> Unit, modifier: Modifier) {
   val reveal = remember { Animatable(if (done) 1f else 0f) }
   LaunchedEffect(m.id) { if (!done) { reveal.animateTo(1f, tween(650, easing = LinearEasing)); done = true } }
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Copyable(m.text) {
     Text(
       m.text, style = MaterialTheme.typography.bodyLarge,
       color = if (m.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -163,6 +203,7 @@ private fun Theirs(m: Message, onOpen: (Source) -> Unit, modifier: Modifier) {
           }
         },
     )
+    }
     if (m.sources.isNotEmpty()) {
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(m.sources, key = { it.item.id }) { SourceCard(it, "ask-${m.id}-${it.item.id}") { onOpen(it) } }
@@ -189,7 +230,7 @@ private fun WebBlock(web: com.rahulgorai.recall.data.WebAnswer) {
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Text("From Google Search", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-    Text(web.text, style = MaterialTheme.typography.bodyMedium)
+    Copyable(web.text) { Text(web.text, style = MaterialTheme.typography.bodyMedium) }
     web.sources.forEach { s ->
       Text(
         s.title.ifEmpty { s.url }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary,
