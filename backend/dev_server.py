@@ -32,7 +32,14 @@ SAMPLES = [
      ["money", "budget"], ["Fifty percent goes to needs, thirty to wants.", "The last twenty percent is savings."]),
     ("https://www.instagram.com/reel/SAMPLE4/", "Small desk setup under ₹10,000", "sample.desk", "0xc9ada7:0x22223b",
      ["desk", "setup"], ["The lamp is the most important thing on the desk.", "A monitor arm frees up half of the space."]),
+    ("https://www.instagram.com/reel/SAMPLE5/", "Boat ride to Butterfly Beach, Goa", "sample.travels", "0x2b9cc4:0xf0d27a",
+     ["travel", "goa", "beach"], ["Boats leave from Palolem beach in the morning.", "Butterfly Beach is a small cove with calm water."]),
 ]
+
+# Sample relations, as the real AI would make them: places, collections and links between the two Goa saves.
+PLACES = {"Quiet beaches in South Goa": ("Agonda Beach",), "Boat ride to Butterfly Beach, Goa": ("Butterfly Beach",)}
+COLLECTIONS = {"travel": ["Beaches in Goa"], "recipe": ["Recipes"], "health": ["Health"], "plants": ["Plants"],
+               "money": ["Money"], "desk": ["Home office"]}
 
 
 def seed(app) -> None:
@@ -60,11 +67,19 @@ def seed(app) -> None:
                             "media_path": None if yt else f"{base}/media", "media_type": None if yt else "video/mp4",
                             "thumb_path": f"{base}/thumb", "thumb_url": None, "created_at": time.time() - n * 3600,
                             "segments": [s.model_dump() for s in a.segments], "on_screen_text": [],
-                            "description": a.description, "has_speech": True, "scenes": [s.model_dump() for s in a.scenes]})
+                            "description": a.description, "has_speech": True, "scenes": [s.model_dump() for s in a.scenes],
+                            "subject": title, "kind": "place" if title in PLACES else "other",
+                            "collections": COLLECTIONS.get(topics[0], []),
+                            "places": [{"name": PLACES[title][0], "region": "Goa", "country": "India",
+                                        }] if title in PLACES else []})
             chunks = make_chunks(a, "")
             for c, v in zip(chunks, ai.embed_docs(title, [c["text"] for c in chunks])):
                 c["embedding"] = v
             store.set_chunks(uid, iid, chunks)
+    goa = [item_id(canonical(u)) for u, t, *_ in SAMPLES if t in PLACES]
+    store.update_profile(uid, {"collections": sorted({c for cs in COLLECTIONS.values() for c in cs})})
+    for me, other in ((goa[0], goa[1]), (goa[1], goa[0])):
+        store.update(uid, me, {"related_ids": [other], "relation": "Another beach in South Goa."})
 
 
 class SlowFakeAI(FakeAI):

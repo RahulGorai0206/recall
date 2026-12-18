@@ -279,6 +279,8 @@ fun SettingsScreen() {
       }
     }
 
+    SavesSettings()
+
     Section("Downloads")
     Line("Download on Wi-Fi only", "Each reel uses data twice: once down, once up", { scope.launch { core.prefs.setWifiOnly(!wifi) } }) {
       Switch(wifi, { scope.launch { core.prefs.setWifiOnly(it) } })
@@ -302,6 +304,45 @@ fun SettingsScreen() {
       }
     },
     dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
+  )
+}
+
+/** Google Search in chat, and reading everything again. */
+@Composable
+private fun SavesSettings() {
+  val core = LocalContext.current.recall
+  val scope = rememberCoroutineScope()
+  val web by core.prefs.webSearch.collectAsStateWithLifecycle(true)
+  var askAll by remember { mutableStateOf(false) }
+  var allNote by remember { mutableStateOf("Groups older saves into collections and links similar ones") }
+
+  Section("Your saves")
+  Line("Search Google in chat", "Adds a live web answer when it helps. Needs a paid Gemini key; nothing from it is saved.",
+    { scope.launch { core.prefs.setWebSearch(!web) } }) {
+    Switch(web, { scope.launch { core.prefs.setWebSearch(it) } })
+  }
+  Line("Re-read all saved items", allNote, { askAll = true })
+
+  if (askAll) AlertDialog(
+    onDismissRequest = { askAll = false },
+    title = { Text("Re-read everything?") },
+    text = { Text("Gemini reads every saved item again in the background, to add what each was saved for, its places, its collections and links to similar saves. Each item uses Gemini once.") },
+    confirmButton = {
+      TextButton({
+        askAll = false
+        scope.launch {
+          allNote = "Starting…"
+          allNote = try {
+            "Reading ${core.api.rereadAll().count} items again in the background"
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            "Couldn't start: ${e.message}"
+          }
+        }
+      }) { Text("Re-read all") }
+    },
+    dismissButton = { TextButton({ askAll = false }) { Text("Cancel") } },
   )
 }
 

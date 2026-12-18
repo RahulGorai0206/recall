@@ -76,8 +76,8 @@ def test_unknown_question_is_not_answered(client):
 
 def test_answer_without_valid_source_is_refused(tmp_path):
     class Liar(FakeAI):
-        def answer(self, q, notes):
-            a = super().answer(q, notes)
+        def answer(self, q, notes, language):
+            a = super().answer(q, notes, language)
             a.found, a.answer, a.used = True, "Made up", [99]
             return a
     c = TestClient(create_app(Settings(mode="dev"), ai=Liar(), media=LocalMedia(tmp_path, "http://testserver")))
@@ -415,3 +415,79 @@ def test_shared_video_is_held_to_the_same_limits_as_reels(tmp_path):
     item = c.get(f"/v1/items/{r['item']['id']}", headers=H).json()["item"]
     assert item["status"] == "failed" and "2:30" in item["error"]
     assert not [f for f in media_dir.rglob("*") if f.is_file()]
+
+
+
+# ---- Subjects, relations, deeper chat, Google Search ---------------------------------------------------
+
+def place_ai(places):
+    """Answers as Gemini would for a save about the given places (name, lat, lon)."""
+    from app.ai import Place
+
+    class PlaceAI(FakeAI):
+        def analyse(self, *, files, youtube, caption, **kw):
+            a = super().analyse(files=files, youtube=youtube, caption=caption)
+            name = places[caption]
+            return a.model_copy(update={"title": f"{name} trek", "subject": f"{name} trek", "kind": "place",
+                                        "summary": f"A fort trek to {name} near Pune.",
+                                        "places": [Place(name=name, region="Maharashtra", country="India")]})
+    return PlaceAI()
+
+
+FORTS = {"sinhgad fort trek": "Sinhgad Fort", "rajgad fort trek": "Rajgad Fort", "kenjalgad fort trek": "Kenjalgad Fort"}
+
+
+def test_new_save_is_grouped_and_linked_with_similar_ones(tmp_path):
+    c = TestClient(create_app(Settings(mode="dev"), ai=place_ai(FORTS), media=LocalMedia(tmp_path, "http://t")))
+    first = save(c, url="https://www.instagram.com/reel/AAA/", caption="sinhgad fort trek")
+    second = save(c, url="https://www.instagram.com/reel/BBB/", caption="rajgad fort trek")
+    d = c.get(f"/v1/items/{second}", headers=H).json()
+    assert [r["id"] for r in d["related"]] == [first] and d["relation"]
+    assert d["item"]["collections"] == d["collections"] and d["places"][0]["name"] == "Rajgad Fort"
+    back = c.get(f"/v1/items/{first}", headers=H).json()
+    assert [r["id"] for r in back["related"]] == [second]  # linked both ways
+    assert back["item"]["collections"] == d["item"]["collections"]  # the same collection, reused
+
+
+def test_list_questions_include_every_matching_save(tmp_path, monkeypatch):
+    store = MemoryStore()
+    c = TestClient(create_app(Settings(mode="dev"), ai=place_ai(FORTS), store=store, media=LocalMedia(tmp_path, "http://t")))
+    for n, cap in enumerate(FORTS):
+        save(c, url=f"https://www.instagram.com/reel/F{n}/", caption=cap)
+    real = store.search
+    monkeypatch.setattr(store, "search", lambda uid, v, k: real(uid, v, k)[:1])  # the search alone finds only one
+    r = c.post("/v1/chat", json={"question": "list all fort treks"}, headers=H).json()
+    assert r["found"] and len(r["sources"]) == 3
+
+
+def test_follow_up_becomes_a_full_question(tmp_path):
+    c = TestClient(create_app(Settings(mode="dev"), ai=place_ai(FORTS), media=LocalMedia(tmp_path, "http://t")))
+    for n, cap in enumerate(FORTS):
+        save(c, url=f"https://www.instagram.com/reel/G{n}/", caption=cap)
+    history = [{"role": "user", "text": "fort treks"}, {"role": "assistant", "text": "- Sinhgad Fort trek"}]
+    r = c.post("/v1/chat", json={"question": "That's not all I have saved", "history": history}, headers=H).json()
+    assert r["found"] and len(r["sources"]) == 3
+
+
+def test_google_search_answer_is_shown_but_never_stored(tmp_path):
+    seen = []
+
+    class WebAI(FakeAI):
+        def web(self, question, language):
+            seen.append(question)
+            return {"text": "About 90 km.", "suggestions_html": "<div>chips</div>", "sources": []}
+    store = MemoryStore()
+    c = TestClient(create_app(Settings(mode="dev"), ai=WebAI(), store=store, media=LocalMedia(tmp_path, "http://t")))
+    save(c)
+    before = (dict(store.items), {k: list(v) for k, v in store.chunks.items()}, dict(store.profiles))
+    off = c.post("/v1/chat", json={"question": "how far is paneer"}, headers=H).json()
+    assert off["web"] is None and not seen  # only when the app allows it
+    on = c.post("/v1/chat", json={"question": "how far is paneer", "web": True}, headers=H).json()
+    assert on["web"]["suggestions_html"] and seen
+    assert (dict(store.items), {k: list(v) for k, v in store.chunks.items()}, dict(store.profiles)) == before
+
+
+def test_reread_all_queues_every_saved_item(client):
+    save(client, url="https://www.instagram.com/reel/R1/")
+    save(client, url="https://www.instagram.com/reel/R2/")
+    assert client.post("/v1/items/reread-all", headers=H).json()["count"] == 2

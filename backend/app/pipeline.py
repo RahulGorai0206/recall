@@ -1,4 +1,5 @@
 """Turn one saved link into a searchable item."""
+import logging
 import tempfile
 from pathlib import Path
 
@@ -9,12 +10,30 @@ from .media import Media
 from .store import Store
 
 CHUNK_CHARS = 900
+log = logging.getLogger("recall")
 
 
-def make_chunks(a: Analysis, caption: str) -> list[dict]:
-    overview = [a.title, a.summary]
+def describe_for_relating(a: Analysis) -> str:
+    places = "; ".join(f"{p.name}, {p.region}, {p.country}" for p in a.places)
+    return f"{a.title}. About: {a.subject or a.title}. {a.summary}" + (f" Places: {places}." if places else "")
+
+
+def make_chunks(a: Analysis, caption: str, related: dict | None = None) -> list[dict]:
+    overview = [a.title]
+    if a.subject:
+        overview.append(f"Saved for: {a.subject} ({a.kind})")
+    overview.append(a.summary)
     if a.topics:
         overview.append("Topics: " + ", ".join(a.topics))
+    if a.places:
+        overview.append("Places: " + "; ".join(f"{p.name}, {p.region}, {p.country}" for p in a.places))
+    if a.entities:
+        overview.append("Mentions: " + "; ".join(f"{e.name} ({e.type})" for e in a.entities[:20]))
+    related = related or {}
+    if related.get("collections"):
+        overview.append("Collections: " + ", ".join(related["collections"]))
+    if related.get("relation"):
+        overview.append("Related: " + related["relation"])
     if not a.has_speech:
         overview.append("No speech: the information is in the picture.")
     chunks = [{"start": 0, "text": "\n".join(overview)}]
@@ -118,17 +137,45 @@ class Pipeline:
         a, measured = (result.analysis, result.seconds) if isinstance(result, Measured) else (result, None)
         self._check_length(measured)
 
-        chunks = make_chunks(a, caption)
+        related = self._relate(uid, item["id"], a)
+        chunks = make_chunks(a, caption, related)
         for c, v in zip(chunks, self.ai.embed_docs(a.title, [c["text"] for c in chunks])):
             c["embedding"] = v
         self.store.set_chunks(uid, item["id"], chunks)
         alive = self.store.update(uid, item["id"], updates | {
             "status": "ready", "error": None, "rereading": False, "title": a.title, "summary": a.summary,
             "topics": a.topics[:6], "language": a.language, "on_screen_text": a.on_screen_text,
-            "description": a.description, "has_speech": a.has_speech,
+            "description": a.description, "has_speech": a.has_speech, "subject": a.subject, "kind": a.kind,
+            "entities": [e.model_dump() for e in a.entities], "places": [p.model_dump() for p in a.places],
+            "collections": related.get("collections", []), "related_ids": related.get("related_ids", []),
+            "relation": related.get("relation", ""),
             "scenes": [s.model_dump() for s in a.scenes], "segments": [s.model_dump() for s in a.segments]})
         if not alive:  # deleted while we were working
             self.store.delete(uid, item["id"])
+
+    def _relate(self, uid: str, iid: str, a: Analysis) -> dict:
+        """Links a new save to earlier ones and gives it collections. Never fails the save itself."""
+        try:
+            me = describe_for_relating(a)
+            hits = self.store.search(uid, self.ai.embed_query(me), 20)
+            ids = list(dict.fromkeys(h["item_id"] for h in hits if h["item_id"] != iid))[:8]
+            earlier = [x for x in (self.store.get(uid, i) for i in ids) if x and x.get("status") == "ready"]
+            profile = self.store.get_profile(uid)
+            lines = [f"{x['title']}. About: {x.get('subject') or x['title']}. {x.get('summary', '')}"
+                     f" Collections: {', '.join(x.get('collections') or []) or 'none'}" for x in earlier]
+            rel = self.ai.relate(me, lines, profile.get("collections") or [])
+            related_ids = [earlier[n - 1]["id"] for n in rel.related if 1 <= n <= len(earlier)]
+            collections = [c.strip()[:60] for c in rel.collections if c.strip()][:3]
+            out = {"collections": collections, "related_ids": related_ids, "relation": rel.note if related_ids else ""}
+            known = profile.get("collections") or []
+            self.store.update_profile(uid, {"collections": (known + [c for c in collections if c not in known])[-100:]})
+            for rid in related_ids:  # the link goes both ways
+                other = self.store.get(uid, rid) or {}
+                self.store.update(uid, rid, {"related_ids": list(dict.fromkeys([*(other.get("related_ids") or []), iid]))[-20:]})
+            return out
+        except Exception:
+            log.exception("Couldn't relate %s to earlier saves", iid)
+            return {}
 
     def _save_found(self, found: fallback.Found, base: str, tmp: Path, files: list) -> dict:
         """Store what the backup found. Every photo in a multi-photo post is kept and read."""

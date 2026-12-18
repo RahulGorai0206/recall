@@ -22,6 +22,11 @@ class Prefs(private val context: Context) {
   val themeMode: Flow<String> = context.store.data.map { it[theme] ?: "system" }
   suspend fun setThemeMode(v: String) { context.store.edit { it[theme] = v } }
 
+  private val web = booleanPreferencesKey("web_search")
+  /** Whether chat may add live Google Search answers (needs a paid Gemini key on the server). */
+  val webSearch: Flow<Boolean> = context.store.data.map { it[web] ?: true }
+  suspend fun setWebSearch(v: Boolean) { context.store.edit { it[web] = v } }
+
   val wifiOnly: Flow<Boolean> = context.store.data.map { it[wifi] ?: false }
   suspend fun setWifiOnly(v: Boolean) { context.store.edit { it[wifi] = v } }
   suspend fun downloaderUpdated(): Long = context.store.data.first()[updated] ?: 0L

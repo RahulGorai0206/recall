@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -167,6 +168,52 @@ private fun Theirs(m: Message, onOpen: (Source) -> Unit, modifier: Modifier) {
         items(m.sources, key = { it.item.id }) { SourceCard(it, "ask-${m.id}-${it.item.id}") { onOpen(it) } }
       }
     }
+    m.web?.let { WebBlock(it) }
+  }
+}
+
+/**
+ * A live Google Search answer, kept apart from the answer from your saves. Google's terms ask for its text to be
+ * shown as given, together with its search suggestions, so both appear here unchanged.
+ */
+@Composable
+private fun WebBlock(web: com.rahulgorai.recall.data.WebAnswer) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  if (web.unavailable != null) {
+    Text("Google Search isn't available with the server's Gemini key: it needs billing turned on.",
+      style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    return
+  }
+  Column(
+    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(20.dp)).padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Text("From Google Search", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+    Text(web.text, style = MaterialTheme.typography.bodyMedium)
+    web.sources.forEach { s ->
+      Text(
+        s.title.ifEmpty { s.url }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.clickable { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(s.url))) },
+      )
+    }
+    // Google's search suggestions, as Google provides them; a tap opens the search in the browser.
+    androidx.compose.ui.viewinterop.AndroidView(
+      factory = { ctx ->
+        android.webkit.WebView(ctx).apply {
+          settings.javaScriptEnabled = false
+          setBackgroundColor(android.graphics.Color.TRANSPARENT)
+          webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+              ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url))
+              return true
+            }
+          }
+          loadDataWithBaseURL(null, web.suggestions_html, "text/html", "utf-8", null)
+        }
+      },
+      modifier = Modifier.fillMaxWidth().height(64.dp),
+    )
   }
 }
 

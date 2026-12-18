@@ -47,6 +47,10 @@ class Turn(BaseModel):
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     history: list[Turn] = Field(default=[], max_length=20)
+    web: bool = False  # may Google Search be used for this question
+
+
+SOURCE_NAMES = {"instagram": "Instagram", "youtube": "YouTube", "facebook": "Facebook", "device": "your phone"}
 
 
 def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> FastAPI:
@@ -165,7 +169,8 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
                 "duration": item.get("duration") or 0, "media_type": item.get("media_type"),
                 "media_uri": media.uri(item["media_path"]) if item.get("media_path") else None,
                 "has_thumb": bool(item.get("thumb_path")), "thumb_url": item.get("thumb_url"),
-                "created_at": item["created_at"]}
+                "created_at": item["created_at"], "subject": item.get("subject") or "",
+                "collections": item.get("collections") or []}
 
     def load(uid: str, iid: str) -> dict:
         item = store.get(uid, iid)
@@ -237,6 +242,17 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
         item["status"] = "rereading"
         return {"item": public(item)}
 
+    @app.post("/v1/items/reread-all")
+    def reread_all(uid: User, background: BackgroundTasks):
+        """Reads every saved item again, so older ones get subjects, places, collections and links."""
+        count = 0
+        for item in store.list_items(uid, 500, None):
+            if item["status"] == "ready":
+                store.update(uid, item["id"], {"status": "rereading"})
+                enqueue(uid, item["id"], background)
+                count += 1
+        return {"count": count}
+
     @app.get("/v1/items")
     def items(uid: User, limit: Annotated[int, Query(ge=1, le=100)] = 50, before: float | None = None):
         return {"items": [public(i) for i in store.list_items(uid, limit, before)]}
@@ -250,7 +266,11 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
                 "has_speech": item.get("has_speech", True),
                 "on_screen_text": item.get("on_screen_text") or [], "caption": item.get("caption") or "",
                 "media_url": media.view_link(item["media_path"]) if has_media else None,
-                "photo_urls": [media.view_link(p) for p in item.get("extra_paths", [])]}
+                "photo_urls": [media.view_link(p) for p in item.get("extra_paths", [])],
+                "places": item.get("places") or [], "relation": item.get("relation") or "",
+                "subject": item.get("subject") or "", "collections": item.get("collections") or [],
+                "related": [public(r) for r in (store.get(uid, rid) for rid in (item.get("related_ids") or [])[:8])
+                            if r and r.get("status") == "ready"]}
 
     @app.get("/v1/items/{iid}/thumb")
     def thumb(iid: str, uid: User):
@@ -269,24 +289,50 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
 
     @app.post("/v1/chat")
     def chat(body: Question, uid: User):
-        query = ai.standalone(body.question, [h.model_dump() for h in body.history])
-        hits = store.search(uid, ai.embed_query(query), 12)
-        found: dict[str, dict | None] = {h["item_id"]: None for h in hits}
-        for iid in found:
-            found[iid] = store.get(uid, iid)
-        hits = [h for h in hits if found[h["item_id"]]]
-        if not hits:
-            return {"found": False, "answer": "I couldn't find that in your saved items.", "sources": []}
-        notes = [f"From \"{found[h['item_id']]['title']}\" at {h['start']}s\n{h['text']}" for h in hits]
-        a = ai.answer(query, notes)
+        plan = ai.plan(body.question, [h.model_dump() for h in body.history])
+        question = plan.question or body.question
+        # Search with every query the plan made, not just one, so related saves aren't missed.
+        hits: dict[tuple, dict] = {}
+        for q in ([question] + plan.queries)[:5]:
+            for h in store.search(uid, ai.embed_query(q), 15):
+                hits.setdefault((h["item_id"], h["start"], h["text"][:80]), h)
+        items: dict[str, dict] = {}
+        for iid in dict.fromkeys(h["item_id"] for h in hits.values()):
+            if (it := store.get(uid, iid)) and it.get("status") == "ready":
+                items[iid] = it
+        notes: list[str] = []
+        refs: list[tuple[str, int]] = []
+        for h in hits.values():
+            if h["item_id"] in items:
+                notes.append(f"From \"{items[h['item_id']]['title']}\" at {h['start']}s\n{h['text']}")
+                refs.append((h["item_id"], h["start"]))
+        # Go wider than the closest matches: other saves in the same collections, or every save for
+        # "list all" questions, as one line each.
+        wanted = {c for it in items.values() for c in (it.get("collections") or [])}
+        if plan.wants_all or wanted:
+            for it in store.list_items(uid, 400, None):
+                if it["status"] != "ready" or it["id"] in items and not plan.wants_all:
+                    continue
+                if plan.wants_all or wanted & set(it.get("collections") or []):
+                    items.setdefault(it["id"], it)
+                    places = "; ".join(p["name"] for p in it.get("places") or [])
+                    notes.append(f"Saved item \"{it['title']}\" ({SOURCE_NAMES.get(it['source'], 'web')}): "
+                                 f"{it.get('subject') or ''}. {it.get('summary') or ''}"
+                                 + (f" Places: {places}." if places else "")
+                                 + (f" Collections: {', '.join(it.get('collections') or [])}." if it.get("collections") else ""))
+                    refs.append((it["id"], 0))
+        web = ai.web(question, plan.language) if body.web and plan.needs_web else None
+        if not notes:
+            return {"found": False, "answer": "I couldn't find that in your saved items.", "sources": [], "web": web}
+        a = ai.answer(question, notes[:250], plan.language)
         sources: dict[str, dict] = {}
         for n in a.used if a.found else []:
-            if 1 <= n <= len(hits):  # only ever cite notes we actually supplied
-                h = hits[n - 1]
-                sources.setdefault(h["item_id"], {"item": public(found[h["item_id"]]), "start": h["start"]})
+            if 1 <= n <= len(refs):  # only ever cite notes we actually supplied
+                iid, start = refs[n - 1]
+                sources.setdefault(iid, {"item": public(items[iid]), "start": start})
         if a.found and not sources:  # an answer with no source isn't from the saved items
-            return {"found": False, "answer": "I couldn't find that in your saved items.", "sources": []}
-        return {"found": a.found, "answer": a.answer, "sources": list(sources.values())}
+            return {"found": False, "answer": "I couldn't find that in your saved items.", "sources": [], "web": web}
+        return {"found": a.found, "answer": a.answer, "sources": list(sources.values()), "web": web}
 
     if dev:
         from fastapi.responses import FileResponse

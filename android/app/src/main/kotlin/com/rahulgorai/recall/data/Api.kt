@@ -39,11 +39,22 @@ data class NewItem(
   val item: Item, val segments: List<Segment> = emptyList(), val on_screen_text: List<String> = emptyList(),
   val description: String = "", val scenes: List<Scene> = emptyList(), val has_speech: Boolean = true,
   val caption: String = "", val media_url: String? = null, val photo_urls: List<String> = emptyList(),
+  val subject: String = "", val collections: List<String> = emptyList(),
+  val relation: String = "", val related: List<Item> = emptyList(),
 )
 @Serializable data class Turn(val role: String, val text: String)
-@Serializable data class Question(val question: String, val history: List<Turn>)
+@Serializable data class Question(val question: String, val history: List<Turn>, val web: Boolean = false)
 @Serializable data class Source(val item: Item, val start: Int = 0)
-@Serializable data class Reply(val found: Boolean, val answer: String, val sources: List<Source> = emptyList())
+@Serializable data class WebSource(val title: String = "", val url: String)
+/** A live Google Search answer. Shown as given, with Google's suggestions, and never stored. */
+@Serializable data class WebAnswer(
+  val text: String = "", val suggestions_html: String = "", val sources: List<WebSource> = emptyList(),
+  val unavailable: String? = null,
+)
+@Serializable data class Reply(
+  val found: Boolean, val answer: String, val sources: List<Source> = emptyList(), val web: WebAnswer? = null,
+)
+@Serializable data class ReadAll(val count: Int = 0)
 
 class ApiException(val code: Int, message: String) : IOException(message) {
   /** Worth trying again later, as opposed to a request the server will always refuse. */
@@ -78,7 +89,7 @@ class Api(private val auth: Auth) {
 
   private fun raw(path: String, method: String, body: String?): String {
     if (baseUrl == null) throw ApiException(0, "This build has no server address")
-    val payload = if (method == "POST") (body ?: "{}").toRequestBody(jsonType) else null
+    val payload = if (method == "POST" || method == "PUT") (body ?: "{}").toRequestBody(jsonType) else null
     client.newCall(Request.Builder().url(base + path).method(method, payload).build()).execute().use { r ->
       val text = r.body.string()
       if (!r.isSuccessful) {
@@ -98,8 +109,9 @@ class Api(private val auth: Auth) {
   suspend fun detail(id: String): Detail = call("/v1/items/$id")
   suspend fun reread(id: String): ItemBox = call("/v1/items/$id/reread", "POST")
   suspend fun delete(id: String) { withContext(Dispatchers.IO) { raw("/v1/items/$id", "DELETE", null) } }
-  suspend fun ask(question: String, history: List<Turn>): Reply =
-    call("/v1/chat", "POST", json.encodeToString(Question(question, history)))
+  suspend fun ask(question: String, history: List<Turn>, web: Boolean): Reply =
+    call("/v1/chat", "POST", json.encodeToString(Question(question, history, web)))
+  suspend fun rereadAll(): ReadAll = call("/v1/items/reread-all", "POST")
 
   fun thumb(item: Item): String? = item.thumb_url ?: if (item.has_thumb) "$base/v1/items/${item.id}/thumb" else null
 

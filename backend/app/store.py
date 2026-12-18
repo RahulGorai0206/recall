@@ -4,7 +4,8 @@ from typing import Protocol
 
 # Everything the library list needs; the transcript is left out to keep lists small.
 LIST_FIELDS = ["id", "url", "source", "title", "summary", "topics", "status", "error", "author",
-               "duration", "media_path", "media_type", "thumb_path", "thumb_url", "created_at"]
+               "duration", "media_path", "media_type", "thumb_path", "thumb_url", "created_at",
+               "subject", "kind", "collections", "places"]
 
 
 class Store(Protocol):
@@ -15,12 +16,21 @@ class Store(Protocol):
     def delete(self, uid: str, item_id: str) -> None: ...
     def set_chunks(self, uid: str, item_id: str, chunks: list[dict]) -> None: ...
     def search(self, uid: str, vector: list[float], limit: int) -> list[dict]: ...
+    def get_profile(self, uid: str) -> dict: ...
+    def update_profile(self, uid: str, fields: dict) -> None: ...
 
 
 class MemoryStore:
     def __init__(self) -> None:
         self.items: dict[tuple[str, str], dict] = {}
         self.chunks: dict[tuple[str, str], list[dict]] = {}
+        self.profiles: dict[str, dict] = {}
+
+    def get_profile(self, uid):
+        return dict(self.profiles.get(uid, {}))
+
+    def update_profile(self, uid, fields):
+        self.profiles.setdefault(uid, {}).update(fields)
 
     def get(self, uid, item_id):
         item = self.items.get((uid, item_id))
@@ -66,6 +76,14 @@ class FirestoreStore:
 
     def _items(self, uid):
         return self.db.collection("users", uid, "items")
+
+    # users/{uid} itself holds the profile: the names of the collections in use.
+    def get_profile(self, uid):
+        snap = self.db.collection("users").document(uid).get()
+        return snap.to_dict() or {} if snap.exists else {}
+
+    def update_profile(self, uid, fields):
+        self.db.collection("users").document(uid).set(fields, merge=True)
 
     def _chunks(self, uid):
         return self.db.collection("users", uid, "chunks")

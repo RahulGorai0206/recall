@@ -87,7 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewModel, onBack: () -> Unit) {
+fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewModel, onBack: () -> Unit, onOpen: (Item) -> Unit) {
   val context = LocalContext.current
   val core = context.recall
   val scope = rememberCoroutineScope()
@@ -215,6 +215,15 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               else if (item.ready && detail != null && detail?.description.isNullOrEmpty())
                 Note("Saved before detailed descriptions existed. Tap Read again to add one.")
             }
+            // The collections it was grouped into, with similar saves.
+            detail?.collections?.takeIf { it.isNotEmpty() }?.let { names ->
+              FlowRow(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+                names.forEach {
+                  Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(horizontal = 12.dp, vertical = 7.dp))
+                }
+              }
+            }
             FlowRow(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
               item.topics.forEach {
                 Text(
@@ -251,6 +260,15 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
             enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(tween(150)),
           ) { DetailsLoading() }
           Column(Modifier.graphicsLayer { alpha = fade() }.padding(horizontal = 20.dp)) {
+            detail?.related?.takeIf { it.isNotEmpty() }?.let { others ->
+              Heading("Related saves")
+              detail?.relation?.takeIf { it.isNotEmpty() }?.let {
+                Text(it, Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(others, key = { it.id }) { other -> RelatedCard(other) { onOpen(other) } }
+              }
+            }
             detail?.description?.takeIf { it.isNotEmpty() }?.let {
               Heading("Description")
               Text(it, style = MaterialTheme.typography.bodyLarge)
@@ -439,6 +457,22 @@ private fun DetailsLoading() {
         listOf(0.92f, 0.8f, 0.88f).forEach { line(it) }
       }
       Shimmer(Modifier.matchParentSize().clip(RoundedCornerShape(7.dp)))
+    }
+  }
+}
+
+@Composable
+private fun RelatedCard(item: Item, onClick: () -> Unit) {
+  val touch = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+  Row(
+    Modifier.pressScale(touch).width(250.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainer)
+      .clickable(touch, null, onClick = onClick).padding(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.size(52.dp, 64.dp).clip(RoundedCornerShape(12.dp))) { Artwork(item, Modifier.fillMaxSize()) }
+    Column(Modifier.padding(horizontal = 12.dp)) {
+      Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      Text(sourceName(item.source), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }

@@ -130,7 +130,7 @@ fun App() {
         predictivePopTransitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
         entryProvider = entryProvider {
           entry<Home> { HomeScreen(vm, { stack.add(it) }) }
-          entry<Open> { DetailScreen(it.item, it.sharedKey, it.start, vm, ::back) }
+          entry<Open> { DetailScreen(it.item, it.sharedKey, it.start, vm, ::back) { other -> stack.add(Open(other)) } }
         },
       )
     }
