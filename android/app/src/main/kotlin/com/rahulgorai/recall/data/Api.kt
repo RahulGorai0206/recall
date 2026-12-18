@@ -26,6 +26,8 @@ import okio.source
 data class NewItem(
   val url: String, val mode: String, val content_type: String? = null, val has_thumb: Boolean = false,
   val title: String = "", val caption: String = "", val author: String = "", val duration: Int = 0,
+  /** Names a photo or video shared straight from the phone, which has no link. */
+  val file_sha256: String? = null,
 )
 @Serializable data class UploadLink(val url: String, val headers: Map<String, String>)
 @Serializable data class Added(val item: Item, val duplicate: Boolean = false, val upload: UploadLink? = null, val thumb_upload: UploadLink? = null)

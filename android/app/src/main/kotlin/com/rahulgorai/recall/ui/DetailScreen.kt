@@ -224,7 +224,7 @@ fun DetailScreen(first: Item, sharedKey: String?, start: Int, vm: RecallViewMode
               }
             }
             FlowRow(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-              Action(Icons.Open, "Original") { context.startActivity(Intent(Intent.ACTION_VIEW, item.url.toUri())) }
+              if (item.url.isNotEmpty()) Action(Icons.Open, "Original") { context.startActivity(Intent(Intent.ACTION_VIEW, item.url.toUri())) }
               item.media_uri?.let { uri ->
                 var copied by remember { mutableStateOf(false) }
                 LaunchedEffect(copied) { if (copied) { delay(1600); copied = false } }

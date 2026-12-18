@@ -1,4 +1,5 @@
 """HTTP API. In production the same image runs twice: a public "api" and a private "worker"."""
+import hashlib
 import logging
 import os
 import time
@@ -21,11 +22,13 @@ from .store import FirestoreStore, MemoryStore
 
 log = logging.getLogger("recall")
 MAX_ATTEMPTS = 5
-MIME = r"^(video/(mp4|webm|quicktime|x-matroska|3gpp)|image/(jpeg|png|webp))$"
+MIME = r"^(video/(mp4|webm|quicktime|x-matroska|3gpp)|image/(jpeg|png|webp|heic|heif))$"
 
 
 class NewItem(BaseModel):
-    url: str = Field(max_length=2000)
+    # A link, or empty for a photo or video shared straight from the phone (then file_sha256 names it).
+    url: str = Field(default="", max_length=2000)
+    file_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     # "upload": the phone has the file. "link": the server should work from the link.
     mode: Literal["upload", "link"]
     content_type: str | None = Field(default=None, pattern=MIME)
@@ -172,22 +175,28 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
 
     @app.post("/v1/items")
     def add(body: NewItem, uid: User, background: BackgroundTasks):
-        try:
-            url = canonical(body.url)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
+        if body.file_sha256:
+            # A file from the phone: no link, and the same file shared twice is the same item.
+            if body.mode != "upload" or body.url:
+                raise HTTPException(422, "A shared file is uploaded, without a link")
+            url, iid = "", hashlib.sha256(f"file:{body.file_sha256}".encode()).hexdigest()[:24]
+        else:
+            try:
+                url = canonical(body.url)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            iid = item_id(url)
         if body.mode == "upload" and not body.content_type:
             raise HTTPException(422, "content_type is required for uploads")
         if fallback.too_long(body.duration, cfg.max_video_seconds):  # refused before any upload link exists
             raise HTTPException(422, str(fallback.TooLong(cfg.max_video_seconds)))
-        iid = item_id(url)
         old = store.get(uid, iid)
         if old and old["status"] in ("ready", "queued", "processing", "rereading"):
             return {"item": public(old), "duplicate": True}
         base = f"users/{uid}/{iid}"
         upload = body.mode == "upload"
         vid = youtube_id(url)
-        item = {"id": iid, "url": url, "source": source_of(url), "title": body.title,
+        item = {"id": iid, "url": url, "source": source_of(url) if url else "device", "title": body.title,
                 "caption": body.caption, "author": body.author, "duration": body.duration,
                 "status": "waiting_upload" if upload else "queued", "error": None,
                 "media_path": f"{base}/media" if upload else None, "media_type": body.content_type,

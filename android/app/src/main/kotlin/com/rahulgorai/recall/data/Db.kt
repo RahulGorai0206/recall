@@ -45,11 +45,16 @@ enum class Stage { WAITING, DOWNLOADING, UPLOADING, FAILED }
 /** A share that is still on the phone. It disappears once the server has taken over. */
 @Entity(tableName = "shares")
 data class Share(
+  /** The link, or "file:<sha256>" for a photo or video shared straight from the phone. */
   @PrimaryKey val url: String,
   val stage: Stage = Stage.WAITING,
   val progress: Float = 0f,
   val error: String? = null,
   val createdAt: Long = System.currentTimeMillis(),
+  /** For a shared file: the app's own copy, its type and its original name. */
+  val file: String? = null,
+  val mime: String? = null,
+  val name: String? = null,
 )
 
 class Converters {
@@ -65,6 +70,13 @@ data class CachedDetail(@PrimaryKey val id: String, val json: String, val fetche
 val ADD_DETAILS = object : androidx.room.migration.Migration(1, 2) {
   override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
     db.execSQL("CREATE TABLE IF NOT EXISTS `details` (`id` TEXT NOT NULL, `json` TEXT NOT NULL, `fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+  }
+}
+
+/** Version 2 shares were links only. Shared photos and videos add their file, type and name. */
+val ADD_SHARED_FILES = object : androidx.room.migration.Migration(2, 3) {
+  override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    listOf("file", "mime", "name").forEach { db.execSQL("ALTER TABLE `shares` ADD COLUMN `$it` TEXT") }
   }
 }
 
@@ -97,7 +109,7 @@ interface RecallDao {
   @Query("DELETE FROM details") suspend fun clearDetails()
 }
 
-@Database(entities = [Item::class, Share::class, CachedDetail::class], version = 2, exportSchema = false)
+@Database(entities = [Item::class, Share::class, CachedDetail::class], version = 3, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class RecallDb : RoomDatabase() {
   abstract fun dao(): RecallDao

@@ -98,7 +98,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   fun save(url: String) { core.scope.launch { core.save(url) } }
-  fun dismiss(share: Share) { core.scope.launch { core.dao.deleteShare(share.url) } }
+  fun dismiss(share: Share) = core.dismiss(share)
 
   fun ask(question: String) {
     val q = question.trim()

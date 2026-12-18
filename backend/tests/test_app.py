@@ -357,3 +357,61 @@ def test_rereading_an_older_long_video_keeps_it(tmp_path):
     c.post(f"/v1/items/{iid}/reread", headers=H)
     d = c.get(f"/v1/items/{iid}", headers=H).json()
     assert d["item"]["status"] == "ready" and "2:30" in d["item"]["error"] and d["media_url"]
+
+
+# ---- Photos and videos shared straight from the phone ------------------------------------------------
+
+def share_file(c, data, mime, sha):
+    r = c.post("/v1/items", json={"mode": "upload", "content_type": mime, "file_sha256": sha,
+                                  "title": "IMG_2041"}, headers=H).json()
+    if "upload" in r:
+        c.put(r["upload"]["url"], content=data, headers=r["upload"]["headers"])
+        c.post(f"/v1/items/{r['item']['id']}/uploaded", headers=H)
+    return r
+
+
+def test_photo_from_the_phone_is_saved_without_a_link(client):
+    r = share_file(client, b"jpeg bytes", "image/jpeg", "a" * 64)
+    d = client.get(f"/v1/items/{r['item']['id']}", headers=H).json()
+    assert d["item"]["status"] == "ready" and d["item"]["source"] == "device" and d["item"]["url"] == ""
+    assert d["media_url"] and d["item"]["media_type"] == "image/jpeg"
+
+
+def test_same_file_shared_twice_is_one_item(client):
+    first = share_file(client, b"video", "video/mp4", "b" * 64)
+    again = share_file(client, b"video", "video/mp4", "b" * 64)
+    assert again["duplicate"] and again["item"]["id"] == first["item"]["id"]
+    assert share_file(client, b"other", "video/mp4", "c" * 64)["item"]["id"] != first["item"]["id"]
+
+
+def test_shared_long_video_is_refused_before_upload(client):
+    r = client.post("/v1/items", json={"mode": "upload", "content_type": "video/mp4", "file_sha256": "d" * 64,
+                                       "duration": 400}, headers=H)
+    assert r.status_code == 422 and "2:30" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("body", [
+    {"mode": "link", "file_sha256": "e" * 64},
+    {"mode": "upload", "content_type": "video/mp4", "file_sha256": "e" * 64, "url": "https://x.com/a"},
+    {"mode": "upload", "content_type": "video/mp4", "file_sha256": "NOT-A-HASH"},
+    {"mode": "upload", "content_type": "application/pdf", "file_sha256": "e" * 64},
+    {"mode": "upload", "content_type": "video/mp4"}])
+def test_bad_file_shares_are_refused(client, body):
+    assert client.post("/v1/items", json=body, headers=H).status_code == 422
+
+
+def test_heic_photos_are_accepted(client):
+    assert "upload" in share_file(client, b"heic", "image/heic", "f" * 64)
+
+
+def test_shared_video_is_held_to_the_same_limits_as_reels(tmp_path):
+    media_dir = tmp_path / "media"
+    c = TestClient(create_app(Settings(mode="dev"), media=LocalMedia(media_dir, "http://testserver")))
+    # Says it's short, but the file is 200 s: caught from the file itself and deleted, like a reel.
+    r = c.post("/v1/items", json={"mode": "upload", "content_type": "video/mp4", "file_sha256": "1" * 64,
+                                  "duration": 20}, headers=H).json()
+    c.put(r["upload"]["url"], content=clip(tmp_path, 200), headers=r["upload"]["headers"])
+    c.post(f"/v1/items/{r['item']['id']}/uploaded", headers=H)
+    item = c.get(f"/v1/items/{r['item']['id']}", headers=H).json()["item"]
+    assert item["status"] == "failed" and "2:30" in item["error"]
+    assert not [f for f in media_dir.rglob("*") if f.is_file()]

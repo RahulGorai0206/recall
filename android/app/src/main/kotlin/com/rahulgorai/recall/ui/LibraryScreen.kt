@@ -239,7 +239,7 @@ private fun ShareRow(share: Share, onRetry: () -> Unit, onDismiss: () -> Unit, m
         }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
       )
       Text(
-        share.url.removePrefix("https://").removePrefix("www."), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+        share.name ?: share.url.removePrefix("https://").removePrefix("www."), style = MaterialTheme.typography.bodySmall, maxLines = 1,
         overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }

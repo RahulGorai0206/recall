@@ -126,7 +126,7 @@ class Downloader(private val context: Context, private val prefs: Prefs) {
 
   private fun JsonObject?.text(key: String) = this?.get(key)?.jsonPrimitive?.contentOrNull.orEmpty()
 
-  private fun lengthOf(video: File): Int = runCatching {
+  fun lengthOf(video: File): Int = runCatching {
     val r = MediaMetadataRetriever()
     try {
       r.setDataSource(video.path)
@@ -136,7 +136,7 @@ class Downloader(private val context: Context, private val prefs: Prefs) {
     }
   }.getOrNull() ?: 0
 
-  private fun thumbnail(video: File, out: File, seconds: Int): File? = runCatching {
+  fun thumbnail(video: File, out: File, seconds: Int): File? = runCatching {
     val r = MediaMetadataRetriever()
     try {
       r.setDataSource(video.path)

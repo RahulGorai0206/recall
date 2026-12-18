@@ -43,11 +43,20 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
   val thumbs by lazy { com.rahulgorai.recall.data.Thumbs(this, api) }
   val prefs by lazy { Prefs(this) }
   val downloader by lazy { Downloader(this, prefs) }
-  val dao: RecallDao by lazy { Room.databaseBuilder(this, RecallDb::class.java, "recall.db").addMigrations(ADD_DETAILS).build().dao() }
+  val dao: RecallDao by lazy { Room.databaseBuilder(this, RecallDb::class.java, "recall.db").addMigrations(ADD_DETAILS, com.rahulgorai.recall.data.ADD_SHARED_FILES).build().dao() }
 
+  /** Saves a link, or tries a failed share again (keeping a shared file's copy). */
   suspend fun save(url: String) {
-    dao.put(Share(url))
+    dao.put(dao.share(url)?.copy(stage = com.rahulgorai.recall.data.Stage.WAITING, progress = 0f, error = null) ?: Share(url))
     SaveWorker.enqueue(this, url, prefs.wifiOnly.first())
+  }
+
+  /** Takes in photos and videos shared from another app. Must finish while the share screen is open. */
+  suspend fun receive(uris: List<android.net.Uri>, typeHint: String?) = com.rahulgorai.recall.data.Incoming(this).receive(uris, typeHint)
+    .also { got -> got.saved.forEach { share -> if (dao.share(share.url) == null) { dao.put(share); SaveWorker.enqueue(this, share.url, prefs.wifiOnly.first()) } } }
+
+  fun dismiss(share: Share) {
+    scope.launch { dao.deleteShare(share.url); share.file?.let { java.io.File(it).delete() } }
   }
 
   /** Loaded at start-up, so the first screen already has the right colours. Null until read. */
@@ -181,6 +190,7 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
     dao.clearDetails()
     dao.clearShares()
     thumbs.clear()
+    java.io.File(filesDir, "incoming").deleteRecursively()
   }
 
   override fun newImageLoader(context: PlatformContext) = ImageLoader.Builder(context)

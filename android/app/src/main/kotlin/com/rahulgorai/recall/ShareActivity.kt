@@ -23,7 +23,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -45,25 +49,58 @@ class ShareActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
-    val link = if (intent?.action == Intent.ACTION_SEND) findLink(intent.getStringExtra(Intent.EXTRA_TEXT)) else null
     val signedIn = recall.auth.signedIn.value
+    val files = sharedFiles(intent)
+    val link = if (files.isEmpty() && intent?.action == Intent.ACTION_SEND) findLink(intent.getStringExtra(Intent.EXTRA_TEXT)) else null
     if (link != null && signedIn && savedInstanceState == null) recall.scope.launch { recall.save(link) }
-    val (title, text) = when {
-      !signedIn -> "Sign in first" to "Open Recall and sign in, then share again"
-      link == null -> "No link found" to "Recall saves posts that have a link"
-      else -> "Saved to Recall" to "Reading this ${sourceName(sourceOf(link))} link in the background"
+    // Shared photos and videos are copied in before this screen closes; the card says so meanwhile.
+    var message by mutableStateOf(
+      when {
+        !signedIn -> Triple("Sign in first", "Open Recall and sign in, then share again", false)
+        files.isNotEmpty() -> null
+        link == null -> Triple("Nothing to save", "Recall saves links, photos and videos", false)
+        else -> Triple("Saved to Recall", "Reading this ${sourceName(sourceOf(link))} link in the background", true)
+      }
+    )
+    if (files.isNotEmpty() && signedIn) lifecycleScope.launch {
+      val got = recall.receive(files, intent.type)
+      val photos = got.saved.count { it.mime!!.startsWith("image/") }
+      val videos = got.saved.size - photos
+      val what = listOfNotNull(
+        photos.takeIf { it > 0 }?.let { if (it == 1) "this photo" else "$it photos" },
+        videos.takeIf { it > 0 }?.let { if (it == 1) "this video" else "$it videos" },
+      ).joinToString(" and ")
+      val skipped = listOfNotNull(
+        got.tooLarge.takeIf { it > 0 }?.let { "$it over 200 MB" },
+        got.unsupported.takeIf { it > 0 }?.let { "$it not a photo or video" },
+        got.unreadable.takeIf { it > 0 }?.let { "$it couldn't be opened" },
+      ).joinToString(", ")
+      message = when {
+        got.saved.isEmpty() -> Triple("Nothing to save", skipped.ifEmpty { "Recall saves photos and videos" }, false)
+        else -> Triple("Saved to Recall", "Reading $what in the background" + if (skipped.isNotEmpty()) " (skipped $skipped)" else "", true)
+      }
     }
-    setContent { RecallTheme { Card(title, text, link != null && signedIn) { finish(); overridePendingTransition(0, 0) } } }
+    setContent { RecallTheme { Card(message) { finish(); overridePendingTransition(0, 0) } } }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun sharedFiles(intent: Intent?): List<android.net.Uri> = when (intent?.action) {
+    Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
+    Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM).orEmpty()
+    else -> emptyList()
   }
 }
 
 @Composable
-private fun Card(title: String, text: String, good: Boolean, onDone: () -> Unit) {
+private fun Card(message: Triple<String, String, Boolean>?, onDone: () -> Unit) {
+  val (title, text, good) = message ?: Triple("Saving…", "Copying into Recall", true)
   val rise = remember { Animatable(1f) }
   val tick = remember { Animatable(0f) }
   val haptics = LocalHapticFeedback.current
-  LaunchedEffect(Unit) {
-    launch { rise.animateTo(0f, spring(0.68f, 360f)) }
+  LaunchedEffect(Unit) { rise.animateTo(0f, spring(0.68f, 360f)) }
+  // The tick and the goodbye wait until the shared files are copied in (message is null until then).
+  LaunchedEffect(message) {
+    if (message == null) return@LaunchedEffect
     delay(160)
     if (good) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
     tick.animateTo(1f, tween(320))

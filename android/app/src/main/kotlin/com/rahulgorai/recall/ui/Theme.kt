@@ -114,6 +114,7 @@ fun sourceColor(source: String): Color = when (source) {
   "instagram" -> Color(0xFFC2377A)
   "youtube" -> Color(0xFFD0312D)
   "facebook" -> Color(0xFF2F62C9)
+  "device" -> Color(0xFF6A5AC2)
   else -> Color(0xFF2E7D6B)
 }
 
@@ -121,6 +122,7 @@ fun sourceName(source: String): String = when (source) {
   "instagram" -> "Instagram"
   "youtube" -> "YouTube"
   "facebook" -> "Facebook"
+  "device" -> "Your phone"
   else -> "Web"
 }
 

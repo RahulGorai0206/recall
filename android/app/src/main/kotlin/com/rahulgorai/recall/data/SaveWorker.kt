@@ -57,6 +57,8 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return Result.retry()
       }
       dao.stage(url, Stage.FAILED, error = if (temporary) "Couldn't reach the server" else e.message)
+      // A shared file that's too long will never be saved, so its copy isn't kept for a retry.
+      if (e is TooLong) dao.share(url)?.file?.let { File(it).delete() }
       return Result.success()
     } finally {
       dir.deleteRecursively()
@@ -67,7 +69,48 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     return Result.success()
   }
 
+  /** A photo or video shared straight from the phone: checked, given a thumbnail, uploaded, then let go. */
+  private suspend fun saveFile(share: Share, dir: File): Item {
+    val file = File(checkNotNull(share.file))
+    check(file.exists()) { "The shared file is no longer on this phone" }
+    val mime = checkNotNull(share.mime)
+    val video = mime.startsWith("video/")
+    val seconds = if (video) app.downloader.lengthOf(file) else 0
+    if (video && tooLong(seconds.toDouble())) throw TooLong()
+    dir.mkdirs()
+    val thumb = File(dir, "thumb.jpg")
+    val made = if (video) app.downloader.thumbnail(file, thumb, seconds) else photoThumbnail(file, thumb)
+    val added = app.api.add(
+      NewItem(url = "", mode = "upload", content_type = mime, has_thumb = made != null, duration = seconds,
+        file_sha256 = share.url.removePrefix("file:")),
+    )
+    made?.let { runCatching { app.thumbs.keep(added.item.id, it) } }
+    val link = added.upload ?: return added.item.also { file.delete() } // shared before
+    dao.stage(url, Stage.UPLOADING)
+    if (made != null && added.thumb_upload != null) app.api.upload(added.thumb_upload, made) {}
+    withProgress(Stage.UPLOADING) { app.api.upload(link, file, it) }
+    return app.api.uploaded(added.item.id).item.also { file.delete() } // the server has it now
+  }
+
+  /** A small upright JPEG of a photo, like a video's thumbnail. HEIC works from Android 9. */
+  private fun photoThumbnail(photo: File, out: File): File? = runCatching {
+    val bitmap = if (android.os.Build.VERSION.SDK_INT >= 28) {
+      android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(photo)) { decoder, info, _ ->
+        val scale = 540f / info.size.width.coerceAtLeast(540)
+        decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+      }
+    } else {
+      val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      android.graphics.BitmapFactory.decodeFile(photo.path, bounds)
+      val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = (bounds.outWidth / 540).coerceAtLeast(1) }
+      android.graphics.BitmapFactory.decodeFile(photo.path, opts)
+    }
+    out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, it) }
+    out
+  }.getOrNull()
+
   private suspend fun save(dir: File): Item {
+    dao.share(url)?.takeIf { it.file != null }?.let { return saveFile(it, dir) }
     // Gemini reads public YouTube videos directly, so there's nothing to download.
     // Its length is checked here first, so a long one is never sent. If YouTube won't say, the server
     // measures it before indexing anything.
