@@ -69,13 +69,29 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
   private suspend fun save(dir: File): Item {
     // Gemini reads public YouTube videos directly, so there's nothing to download.
-    if (sourceOf(url) == "youtube") return app.api.add(NewItem(url, "link")).item
+    // Its length is checked here first, so a long one is never sent. If YouTube won't say, the server
+    // measures it before indexing anything.
+    if (sourceOf(url) == "youtube") {
+      dao.stage(url, Stage.DOWNLOADING)
+      val seconds = try {
+        app.downloader.length(url)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Couldn't check the video's length; the server will", e)
+        null
+      }
+      if (seconds != null && tooLong(seconds.toDouble())) throw TooLong()
+      return app.api.add(NewItem(url, "link", duration = seconds ?: 0)).item
+    }
 
     dao.stage(url, Stage.DOWNLOADING)
     val got = try {
       withProgress(Stage.DOWNLOADING) { app.downloader.download(url, dir, it) }
     } catch (e: CancellationException) {
       throw e
+    } catch (e: TooLong) {
+      throw e // not handed to the server either
     } catch (e: Exception) {
       Log.w(TAG, "Phone download failed, handing the link to the server", e)
       null

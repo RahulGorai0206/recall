@@ -22,6 +22,14 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+/** Longer than the app keeps. Final: nothing is downloaded, uploaded or handed to the server. */
+class TooLong : Exception(MESSAGE) {
+  companion object { const val MESSAGE = "Longer than 2:30, not saved" }
+}
+
+/** Rounded to the second, so 150.4 s counts as 2:30; an unknown length (0) isn't refused here. */
+fun tooLong(seconds: Double): Boolean = Math.round(seconds) > Downloader.MAX_SECONDS
+
 class Download(val file: File, val thumb: File?, val title: String, val caption: String, val author: String, val seconds: Int)
 
 /** Runs yt-dlp on the phone, so requests come from a normal connection instead of a cloud server. */
@@ -59,10 +67,24 @@ class Downloader(private val context: Context, private val prefs: Prefs) {
       run(url, dir, onProgress)
     } catch (e: CancellationException) {
       throw e
+    } catch (e: TooLong) {
+      throw e
     } catch (e: Exception) {
       Log.w(TAG, "Download failed (updated first: $stale)", e)
       if (stale || !update()) throw e
       run(url, dir, onProgress) // once more with a fresh downloader
+    }
+  }
+
+  /** The video's length in seconds, without downloading it. Null if the site won't say. */
+  suspend fun length(url: String): Int? {
+    start()
+    return withContext(Dispatchers.IO) {
+      val req = YoutubeDLRequest(url).apply {
+        addOption("--playlist-items", "1")
+        addOption("--socket-timeout", "20")
+      }
+      runInterruptible { YoutubeDL.getInstance().getInfo(req) }.duration.takeIf { it > 0 }
     }
   }
 
@@ -78,10 +100,13 @@ class Downloader(private val context: Context, private val prefs: Prefs) {
       addOption("--socket-timeout", "20")
       addOption("--no-mtime")
       addOption("--write-info-json")
+      // yt-dlp skips a video longer than the limit before downloading any of it (unknown lengths pass).
+      addOption("--match-filter", "duration <=? $MAX_SECONDS")
     }
     val id = "recall-${dir.name}"
     try {
-      runInterruptible { YoutubeDL.getInstance().execute(req, id) { p, _, _ -> if (p >= 0) onProgress(p / 100f) } }
+      val done = runInterruptible { YoutubeDL.getInstance().execute(req, id) { p, _, _ -> if (p >= 0) onProgress(p / 100f) } }
+      if ("does not pass filter" in done.out) throw TooLong()
     } finally {
       YoutubeDL.getInstance().destroyProcessById(id)
     }
@@ -90,6 +115,8 @@ class Downloader(private val context: Context, private val prefs: Prefs) {
     val info = dir.listFiles()?.firstOrNull { it.name.endsWith(".info.json") }
       ?.let { runCatching { Json.parseToJsonElement(it.readText()).jsonObject }.getOrNull() }
     val seconds = info?.get("duration")?.jsonPrimitive?.doubleOrNull?.toInt()?.takeIf { it > 0 } ?: lengthOf(file)
+    // The site may not have said; the file itself does. Checked before anything is uploaded.
+    if (tooLong(maxOf(seconds, lengthOf(file)).toDouble())) throw TooLong()
     Download(
       file, thumbnail(file, File(dir, "thumb.jpg"), seconds), info.text("title"), info.text("description"),
       info.text("uploader").ifEmpty { info.text("channel") },
@@ -126,6 +153,7 @@ class Downloader(private val context: Context, private val prefs: Prefs) {
 
   companion object {
     private const val TAG = "Downloader"
+    const val MAX_SECONDS = 150
     val TYPES = mapOf("mp4" to "video/mp4", "webm" to "video/webm", "mov" to "video/quicktime", "mkv" to "video/x-matroska", "3gp" to "video/3gpp")
   }
 }

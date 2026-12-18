@@ -21,12 +21,33 @@ class Unavailable(Exception):
     """A permanent problem, worded for the user. Retrying won't help."""
 
 
+class TooLong(Unavailable):
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"Longer than {limit // 60}:{limit % 60:02d}, not saved")
+
+
+def too_long(seconds: float | None, limit: int) -> bool:
+    """Rounded to the second, so 150.4 s counts as 2:30 and 151 s doesn't. An unknown length isn't refused here."""
+    return bool(seconds) and round(seconds) > limit
+
+
+def video_seconds(path) -> float | None:
+    """The length stored in a video file's own header (MP4 and similar), or None if it can't be read."""
+    try:
+        import mutagen
+        info = mutagen.File(str(path))
+        return float(info.info.length) if info and getattr(info.info, "length", 0) else None
+    except Exception:
+        return None
+
+
 @dataclass
 class Found:
     video: str | None = None
     images: list[str] = field(default_factory=list)
     caption: str = ""
     author: str = ""
+    seconds: float = 0
 
 
 def is_cdn(url: object) -> bool:
@@ -59,8 +80,12 @@ def parse(row: dict) -> Found:
 
     walk(row)
     owner = row.get("ownerUsername") or row.get("pageName") or (row.get("user") or {}).get("name") or ""
+    seconds = next((float(row[k]) for k in ("videoDuration", "video_duration", "duration", "playable_duration_in_ms")
+                    if isinstance(row.get(k), (int, float)) and row[k] > 0), 0.0)
+    if "playable_duration_in_ms" in row and seconds == row.get("playable_duration_in_ms"):
+        seconds /= 1000
     return Found(video=max(videos)[1] if videos else None, images=list(dict.fromkeys(images))[:10],
-                 caption=row.get("caption") or row.get("text") or "", author=owner)
+                 caption=row.get("caption") or row.get("text") or "", author=owner, seconds=seconds)
 
 
 def lookup(token: str, source: str, url: str) -> Found:

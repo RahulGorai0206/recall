@@ -237,7 +237,8 @@ private fun ShareRow(share: Share, onRetry: () -> Unit, onDismiss: () -> Unit, m
       )
     }
     if (failed) {
-      IconButton(onRetry) { Icon(Icons.Retry, "Try again", Modifier) }
+      // Trying again can't make a video shorter, so a too-long one only offers to remove it.
+      if (share.error != com.rahulgorai.recall.data.TooLong.MESSAGE) IconButton(onRetry) { Icon(Icons.Retry, "Try again", Modifier) }
       IconButton(onDismiss) { Icon(Icons.Close, "Remove") }
     }
   }

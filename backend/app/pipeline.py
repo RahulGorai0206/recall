@@ -3,7 +3,7 @@ import tempfile
 from pathlib import Path
 
 from . import fallback
-from .ai import AI, Analysis
+from .ai import AI, Analysis, Measured
 from .links import youtube_id
 from .media import Media
 from .store import Store
@@ -45,9 +45,13 @@ def make_chunks(a: Analysis, caption: str) -> list[dict]:
 
 
 class Pipeline:
-    def __init__(self, store: Store, media: Media, ai: AI, apify_token: str, max_bytes: int) -> None:
+    def __init__(self, store: Store, media: Media, ai: AI, apify_token: str, max_bytes: int, max_seconds: int = 150) -> None:
         self.store, self.media, self.ai = store, media, ai
-        self.apify_token, self.max_bytes = apify_token, max_bytes
+        self.apify_token, self.max_bytes, self.max_seconds = apify_token, max_bytes, max_seconds
+
+    def _check_length(self, seconds: float | None) -> None:
+        if fallback.too_long(seconds, self.max_seconds):
+            raise fallback.TooLong(self.max_seconds)
 
     def run(self, uid: str, item_id: str) -> None:
         """Safe to run twice. Raises on temporary problems so the queue retries."""
@@ -70,25 +74,49 @@ class Pipeline:
             self.store.update(uid, item_id, {"status": "failed", "error": error})
 
     def _process(self, uid: str, item: dict) -> None:
-        caption, updates, youtube = item.get("caption") or "", {}, None
+        updates: dict = {}
+        try:
+            self._read(uid, item, updates)
+        except fallback.TooLong:
+            if not item.get("rereading") and item["status"] != "rereading":
+                # Too long to keep: remove every stored copy, so nothing of it stays uploaded.
+                stored = {item.get("media_path"), item.get("thumb_path"), *(item.get("extra_paths") or []),
+                          updates.get("media_path"), updates.get("thumb_path"), *(updates.get("extra_paths") or [])}
+                for path in stored - {None}:
+                    self.media.delete(path)
+                self.store.update(uid, item["id"], {"media_path": None, "thumb_path": None, "extra_paths": []})
+            raise
+
+    def _read(self, uid: str, item: dict, updates: dict) -> None:
+        caption, youtube = item.get("caption") or "", None
         files: list[tuple[Path, str]] = []
         with tempfile.TemporaryDirectory() as tmp:
             if item.get("media_path"):
                 file = Path(tmp) / "media"
                 self.media.download(item["media_path"], file)
+                if (item.get("media_type") or "").startswith("video/"):
+                    self._check_length(fallback.video_seconds(file) or item.get("duration"))
                 files.append((file, item["media_type"]))
                 for n, path in enumerate(item.get("extra_paths") or [], start=1):  # the other photos of a post
                     extra = Path(tmp) / f"photo{n}"
                     self.media.download(path, extra)
                     files.append((extra, "image/jpeg"))
             elif youtube_id(item["url"]):
+                self._check_length(item.get("duration"))  # as the phone measured it, before Gemini watches
                 youtube = item["url"]
             else:
                 found = fallback.lookup(self.apify_token, item["source"], item["url"])
+                if found.video:
+                    self._check_length(found.seconds)  # before downloading anything
                 caption = caption or found.caption
-                updates = {"caption": caption, "author": item.get("author") or found.author}
+                updates |= {"caption": caption, "author": item.get("author") or found.author}
                 updates |= self._save_found(found, f"users/{uid}/{item['id']}", Path(tmp), files)
-            a = self.ai.analyse(files=files, youtube=youtube, caption=caption)
+                if found.video:
+                    self._check_length(fallback.video_seconds(files[0][0]))
+            result = self.ai.analyse(files=files, youtube=youtube, caption=caption)
+        # Gemini's own measure catches what the file header couldn't tell (YouTube, WebM), before indexing.
+        a, measured = (result.analysis, result.seconds) if isinstance(result, Measured) else (result, None)
+        self._check_length(measured)
 
         chunks = make_chunks(a, caption)
         for c, v in zip(chunks, self.ai.embed_docs(a.title, [c["text"] for c in chunks])):

@@ -29,6 +29,8 @@ class Settings:
     model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
     embed_model: str = field(default_factory=lambda: os.getenv("EMBED_MODEL", "gemini-embedding-2"))
     max_upload_mb: int = field(default_factory=lambda: int(os.getenv("MAX_UPLOAD_MB", "200")))
+    # Longer videos are never uploaded or indexed. The app checks first; the server checks again.
+    max_video_seconds: int = field(default_factory=lambda: int(os.getenv("MAX_VIDEO_SECONDS", "150")))
     dev_url: str = field(default_factory=lambda: os.getenv("DEV_URL", "http://10.0.2.2:8080"))
 
     def check(self) -> None:

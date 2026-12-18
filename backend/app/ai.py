@@ -33,6 +33,12 @@ class Analysis(BaseModel):
     on_screen_text: list[str] = Field(description="All meaningful text shown on screen, without repeats")
 
 
+class Measured(BaseModel):
+    """What Gemini says it was given, beside its notes."""
+    analysis: Analysis
+    seconds: float | None = None  # video length, measured from the audio it processed
+
+
 class Answer(BaseModel):
     found: bool = Field(description="True only if the notes contain the answer")
     answer: str
@@ -74,7 +80,7 @@ ANSWER = """You answer questions using ONLY the numbered notes from the user's s
 
 
 class AI(Protocol):
-    def analyse(self, *, files: list[tuple[Path, str]], youtube: str | None, caption: str) -> Analysis: ...
+    def analyse(self, *, files: list[tuple[Path, str]], youtube: str | None, caption: str) -> Measured: ...
     def embed_docs(self, title: str, texts: list[str]) -> list[list[float]]: ...
     def embed_query(self, text: str) -> list[float]: ...
     def standalone(self, question: str, history: list[dict]) -> str: ...
@@ -87,7 +93,7 @@ class GeminiAI:
         self.client = genai.Client(api_key=key)
         self.model, self.embed_model = model, embed_model
 
-    def _json(self, contents, system: str, schema):
+    def _json(self, contents, system: str, schema, measure: bool = False):
         from google.genai import types
         r = self.client.models.generate_content(
             model=self.model, contents=contents,
@@ -96,19 +102,25 @@ class GeminiAI:
                 response_schema=schema, max_output_tokens=65536))
         if not r.text:
             raise RuntimeError("Gemini returned no text")
-        return schema.model_validate_json(r.text)
+        parsed = schema.model_validate_json(r.text)
+        if not measure:
+            return parsed
+        # Gemini counts audio at a fixed 32 tokens a second, which gives the length of what it watched.
+        details = (r.usage_metadata.prompt_tokens_details or []) if r.usage_metadata else []
+        audio = sum(d.token_count or 0 for d in details if d.modality and d.modality.name == "AUDIO")
+        return Measured(analysis=parsed, seconds=audio / 32 if audio else None)
 
     def analyse(self, *, files, youtube, caption):
         from google.genai import types
         note = f"Caption posted with it:\n{caption[:4000]}" if caption else "No caption was provided."
         if youtube:
             part = types.Part(file_data=types.FileData(file_uri=youtube))
-            return self._json([part, note], ANALYSE, Analysis)
+            return self._json([part, note], ANALYSE, Analysis, measure=True)
         sent = []
         try:
             for file, mime in files:
                 sent.append(self.client.files.upload(file=str(file), config={"mime_type": mime}))
-            return self._json([*(self._wait(f) for f in sent), note], ANALYSE, Analysis)
+            return self._json([*(self._wait(f) for f in sent), note], ANALYSE, Analysis, measure=True)
         finally:
             for f in sent:
                 self.client.files.delete(name=f.name)

@@ -274,3 +274,86 @@ def test_reread_adds_descriptions_and_keeps_the_item_if_it_fails(tmp_path):
     item = c.get(f"/v1/items/{iid}", headers=H).json()["item"]
     assert item["status"] == "ready" and item["title"] == "Folding a fitted sheet" and "again" in item["error"]
     assert c.post("/v1/chat", json={"question": "blue kettle boils"}, headers=H).json()["found"]
+
+
+# ---- The 2:30 limit -------------------------------------------------------------------------------
+
+def clip(tmp_path, seconds):
+    """A real, tiny MP4 of the given length (needs ffmpeg)."""
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg isn't installed")
+    out = tmp_path / f"clip{seconds}.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1",
+                    "-t", str(seconds), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)], check=True)
+    return out.read_bytes()
+
+
+def upload(c, data, claimed=0, url=REEL):
+    r = c.post("/v1/items", json={"url": url, "mode": "upload", "content_type": "video/mp4", "duration": claimed},
+               headers=H).json()
+    up = r["upload"]
+    c.put(up["url"], content=data, headers=up["headers"])
+    c.post(f"/v1/items/{r['item']['id']}/uploaded", headers=H)
+    return c.get(f"/v1/items/{r['item']['id']}", headers=H).json()
+
+
+def test_long_video_is_refused_before_any_upload(client):
+    r = client.post("/v1/items", json={"url": REEL, "mode": "upload", "content_type": "video/mp4", "duration": 151},
+                    headers=H)
+    assert r.status_code == 422 and "2:30" in r.json()["detail"]
+    assert client.get("/v1/items", headers=H).json()["items"] == []
+
+
+def test_limit_rounds_to_the_second():
+    assert [fallback.too_long(s, 150) for s in (0, None, 149, 150, 150.4, 150.6, 151)] == \
+        [False, False, False, False, False, True, True]
+
+
+def test_video_up_to_the_limit_is_saved(client, tmp_path):
+    assert upload(client, clip(tmp_path, 149), claimed=149)["item"]["status"] == "ready"
+
+
+def test_long_file_is_caught_and_deleted_even_if_the_app_says_otherwise(tmp_path):
+    media_dir = tmp_path / "media"
+    c = TestClient(create_app(Settings(mode="dev"), media=LocalMedia(media_dir, "http://testserver")))
+    d = upload(c, clip(tmp_path, 200), claimed=20)
+    assert d["item"]["status"] == "failed" and "2:30" in d["item"]["error"]
+    assert d["media_url"] is None and not [f for f in media_dir.rglob("*") if f.is_file()]
+    assert not c.post("/v1/chat", json={"question": "paneer"}, headers=H).json()["found"]
+
+
+def test_long_backup_download_is_refused_before_downloading(tmp_path, monkeypatch):
+    row = {"caption": "Long tour", "videoUrl": "https://scontent.cdninstagram.com/v/a.mp4", "videoDuration": 300.5}
+    fetched = []
+    monkeypatch.setattr(fallback, "lookup", lambda *a: fallback.parse(row))
+    monkeypatch.setattr(fallback, "fetch", lambda url, dest, n: fetched.append(url))
+    c = TestClient(create_app(Settings(mode="dev"), media=LocalMedia(tmp_path, "http://testserver")))
+    iid = c.post("/v1/items", json={"url": REEL, "mode": "link"}, headers=H).json()["item"]["id"]
+    item = c.get(f"/v1/items/{iid}", headers=H).json()["item"]
+    assert item["status"] == "failed" and "2:30" in item["error"] and fetched == []
+
+
+def test_long_youtube_video_measured_by_gemini_is_not_indexed(tmp_path):
+    from app.ai import Measured
+
+    class Measuring(FakeAI):
+        def analyse(self, **kw):
+            return Measured(analysis=super().analyse(**kw), seconds=600)
+    c = TestClient(create_app(Settings(mode="dev"), ai=Measuring(), media=LocalMedia(tmp_path, "http://t")))
+    r = c.post("/v1/items", json={"url": "https://youtu.be/dQw4w9WgXcQ", "mode": "link", "caption": "paneer"}, headers=H)
+    item = c.get(f"/v1/items/{r.json()['item']['id']}", headers=H).json()["item"]
+    assert item["status"] == "failed" and "2:30" in item["error"]
+    assert not c.post("/v1/chat", json={"question": "paneer"}, headers=H).json()["found"]
+
+
+def test_rereading_an_older_long_video_keeps_it(tmp_path):
+    store = MemoryStore()
+    media = LocalMedia(tmp_path, "http://t")
+    c = TestClient(create_app(Settings(mode="dev"), store=store, media=media))
+    iid = upload(c, clip(tmp_path, 149), claimed=149)["item"]["id"]
+    media.file(f"users/dev-user/{iid}/media").write_bytes(clip(tmp_path, 200))  # as if saved before the limit
+    c.post(f"/v1/items/{iid}/reread", headers=H)
+    d = c.get(f"/v1/items/{iid}", headers=H).json()
+    assert d["item"]["status"] == "ready" and "2:30" in d["item"]["error"] and d["media_url"]

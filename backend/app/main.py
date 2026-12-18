@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from google.genai.errors import APIError
 from pydantic import BaseModel, Field
 
+from . import fallback
 from .ai import FakeAI, GeminiAI
 from .config import Settings
 from .links import canonical, item_id, source_of, youtube_id
@@ -60,7 +61,7 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
         store = store or FirestoreStore(cfg.project)
         media = media or GcsMedia(cfg.project, cfg.bucket, cfg.service_account)
         ai = ai or GeminiAI(cfg.gemini_key, cfg.model, cfg.embed_model)
-    pipeline = Pipeline(store, media, ai, cfg.apify_token, max_bytes)
+    pipeline = Pipeline(store, media, ai, cfg.apify_token, max_bytes, cfg.max_video_seconds)
     app.state.store, app.state.media, app.state.ai = store, media, ai
 
     @app.exception_handler(APIError)
@@ -177,6 +178,8 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
             raise HTTPException(422, str(e))
         if body.mode == "upload" and not body.content_type:
             raise HTTPException(422, "content_type is required for uploads")
+        if fallback.too_long(body.duration, cfg.max_video_seconds):  # refused before any upload link exists
+            raise HTTPException(422, str(fallback.TooLong(cfg.max_video_seconds)))
         iid = item_id(url)
         old = store.get(uid, iid)
         if old and old["status"] in ("ready", "queued", "processing", "rereading"):
