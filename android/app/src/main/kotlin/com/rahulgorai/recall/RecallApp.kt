@@ -40,6 +40,7 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   val auth by lazy { Auth(this) }
   val api by lazy { Api(auth) }
+  val thumbs by lazy { com.rahulgorai.recall.data.Thumbs(this, api) }
   val prefs by lazy { Prefs(this) }
   val downloader by lazy { Downloader(this, prefs) }
   val dao: RecallDao by lazy { Room.databaseBuilder(this, RecallDb::class.java, "recall.db").addMigrations(ADD_DETAILS).build().dao() }
@@ -115,6 +116,7 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
       dao.deleteDetail(item.id)
       try {
         api.delete(item.id)
+        thumbs.delete(item.id)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -140,6 +142,17 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
   /** Fresh from the server, and saved for next time. */
   suspend fun fetchDetail(id: String): Detail = api.detail(id).also {
     dao.put(CachedDetail(id, detailJson.encodeToString(Detail.serializer(), it), System.currentTimeMillis()))
+    // The card in the library updates from the same reply, unless a change of yours is still on its way.
+    if (id !in removed) dao.put(listOf(shown[id] ?: it.item))
+  }
+
+  /** Checks one item on the server (used while it's being read). Gone there means gone here. */
+  suspend fun refreshItem(id: String) {
+    try {
+      fetchDetail(id)
+    } catch (e: ApiException) {
+      if (e.code == 404) { dao.deleteItem(id); dao.deleteDetail(id); thumbs.delete(id) }
+    }
   }
 
   /**
@@ -167,6 +180,7 @@ class RecallApp : Application(), SingletonImageLoader.Factory {
     dao.clearItems()
     dao.clearDetails()
     dao.clearShares()
+    thumbs.clear()
   }
 
   override fun newImageLoader(context: PlatformContext) = ImageLoader.Builder(context)

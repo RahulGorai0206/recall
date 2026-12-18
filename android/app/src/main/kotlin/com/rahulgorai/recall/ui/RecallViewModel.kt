@@ -83,13 +83,17 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  /** While something is being read on the server, check back every few seconds. */
+  /**
+   * The library comes from the phone. The whole list is fetched only on a fresh start (nothing saved here
+   * yet) or when you pull to refresh. While something is being read, only that item is checked, every few
+   * seconds, until it's done. Opening a card refreshes that card.
+   */
   suspend fun keepFresh() {
-    sync()
+    if (core.dao.items().first().isEmpty()) sync()
     while (true) {
       delay(4_000)
       // Reads the saved items directly: the library list isn't watched while an item is open.
-      if (core.dao.items().first().any { !it.ready && !it.failed }) sync()
+      core.dao.items().first().filter { !it.ready && !it.failed }.forEach { core.refreshItem(it.id) }
     }
   }
 

@@ -103,6 +103,8 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         got.title.take(500), got.caption.take(20_000), got.author.take(200), got.seconds,
       )
     )
+    // Kept on the phone first, so the card shows it at once and never has to fetch it.
+    got.thumb?.let { runCatching { app.thumbs.keep(added.item.id, it) } }
     val link = added.upload ?: return added.item // already saved earlier
     dao.stage(url, Stage.UPLOADING)
     if (got.thumb != null && added.thumb_upload != null) app.api.upload(added.thumb_upload, got.thumb) {}

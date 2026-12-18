@@ -46,6 +46,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -180,10 +183,14 @@ fun ItemCard(item: Item, sharedKey: String, onClick: () -> Unit, modifier: Modif
 fun Artwork(item: Item, modifier: Modifier = Modifier) {
   val base = sourceColor(item.source)
   val context = LocalContext.current
-  val thumb = context.recall.api.thumb(item)
+  val thumbs = context.recall.thumbs
+  // The copy kept on the phone; fetched once if it isn't there yet (it never is fetched again).
+  val hasOne = item.has_thumb || item.thumb_url != null
+  var file by remember(item.id, hasOne) { mutableStateOf(thumbs.local(item.id)) }
+  LaunchedEffect(item.id, hasOne) { if (file == null && hasOne) file = thumbs.fetch(item) }
   // One full-size copy in memory, shared by the card and the enlarged picture, so opening never reloads it.
-  val request = remember(thumb) {
-    thumb?.let { coil3.request.ImageRequest.Builder(context).data(it).size(coil3.size.Size.ORIGINAL).build() }
+  val request = remember(file) {
+    file?.let { coil3.request.ImageRequest.Builder(context).data(it).size(coil3.size.Size.ORIGINAL).build() }
   }
   Box(modifier.background(Brush.linearGradient(listOf(lerp(base, Color.White, 0.12f), lerp(base, Color.Black, 0.55f))))) {
     if (request != null) AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
