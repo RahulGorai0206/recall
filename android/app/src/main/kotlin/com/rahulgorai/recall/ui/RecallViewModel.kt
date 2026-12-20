@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 data class Message(
   val id: Int, val mine: Boolean, val text: String, val sources: List<Source> = emptyList(), val failed: Boolean = false,
   val web: com.rahulgorai.recall.data.WebAnswer? = null, // kept only in this chat, never saved
+  val marked: String? = null, // the answer with citation markers, shown as links
 )
 
 @Immutable
@@ -110,7 +111,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     viewModelScope.launch {
       val reply = try {
         val r = core.api.ask(q, history, core.prefs.webSearch.first())
-        Message(nextId++, false, r.answer, r.sources, web = r.web)
+        Message(nextId++, false, r.answer, r.sources, web = r.web, marked = r.answer_marked)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {

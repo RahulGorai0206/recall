@@ -76,8 +76,8 @@ def test_unknown_question_is_not_answered(client):
 
 def test_answer_without_valid_source_is_refused(tmp_path):
     class Liar(FakeAI):
-        def answer(self, q, notes, language):
-            a = super().answer(q, notes, language)
+        def answer(self, q, notes, language, deep=False):
+            a = super().answer(q, notes, language, deep)
             a.found, a.answer, a.used = True, "Made up", [99]
             return a
     c = TestClient(create_app(Settings(mode="dev"), ai=Liar(), media=LocalMedia(tmp_path, "http://testserver")))
@@ -491,3 +491,32 @@ def test_reread_all_queues_every_saved_item(client):
     save(client, url="https://www.instagram.com/reel/R1/")
     save(client, url="https://www.instagram.com/reel/R2/")
     assert client.post("/v1/items/reread-all", headers=H).json()["count"] == 2
+
+
+
+# ---- Linked citations and broad questions ----------------------------------------------------------------
+
+def test_citations_become_numbered_links_to_saves():
+    from app.main import link_citations
+    refs = [("goa", 0), ("konkan", 12), ("goa", 30), ("fort", 0)]
+    marked, plain, saves = link_citations("Beaches [3, 1]. Bike route [2]. Made up [9]. Forts [4; 2].", [], refs)
+    assert saves == [("goa", 30), ("konkan", 12), ("fort", 0)]  # in order of first mention, repeats merged
+    assert marked == "Beaches ⟦1⟧. Bike route ⟦2⟧. Made up. Forts ⟦2,3⟧."
+    assert plain == "Beaches. Bike route. Made up. Forts."
+    assert link_citations("No citations.", [4], refs)[2] == [("fort", 0)]  # "used" still counts as a source
+
+
+KONKAN = {"ratnagiri beaches konkan": "Ratnagiri", "harihareshwar bike konkan": "Harihareshwar",
+          "ganpatipule temple konkan": "Ganpatipule", "kashid beach konkan": "Kashid"}
+
+
+def test_planning_question_draws_on_every_related_save(tmp_path, monkeypatch):
+    store = MemoryStore()
+    c = TestClient(create_app(Settings(mode="dev"), ai=place_ai(KONKAN), store=store, media=LocalMedia(tmp_path, "http://t")))
+    for n, cap in enumerate(KONKAN):
+        save(c, url=f"https://www.instagram.com/reel/K{n}/", caption=cap)
+    real = store.search
+    monkeypatch.setattr(store, "search", lambda uid, v, k: real(uid, v, k)[:1])  # search alone finds just one
+    r = c.post("/v1/chat", json={"question": "help me plan konkan trip from pune by bike"}, headers=H).json()
+    assert r["found"] and len(r["sources"]) == 4
+    assert "⟦" in r["answer_marked"] and "⟦" not in r["answer"] and "[" not in r["answer"]

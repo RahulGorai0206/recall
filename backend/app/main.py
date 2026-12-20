@@ -1,6 +1,7 @@
 """HTTP API. In production the same image runs twice: a public "api" and a private "worker"."""
 import hashlib
 import logging
+import re
 import os
 import time
 from functools import lru_cache
@@ -48,6 +49,38 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     history: list[Turn] = Field(default=[], max_length=20)
     web: bool = False  # may Google Search be used for this question
+
+
+CITE = re.compile(r" ?\[(\s*\d+(?:\s*[,;]\s*\d+)*\s*)\]")
+
+
+def link_citations(text: str, used: list[int], refs: list[tuple[str, int]]) -> tuple[str, str, list[tuple[str, int]]]:
+    """
+    Turns the model's note numbers ("[3, 7]") into numbers of the saves they come from, in order of first mention,
+    so the app can make each one a link. Returns the marked text ("⟦1,2⟧"), the plain text, and the saves.
+    Numbers that point at no note are dropped, so nothing links to a save that wasn't supplied.
+    """
+    order: list[str] = []
+    starts: dict[str, int] = {}
+
+    def source_of(n: int) -> int | None:
+        if not 1 <= n <= len(refs):
+            return None
+        iid, start = refs[n - 1]
+        if iid not in starts:
+            order.append(iid)
+            starts[iid] = start
+        return order.index(iid) + 1
+
+    def mark(m: re.Match) -> str:
+        nums = sorted({s for n in re.split(r"[,;]", m.group(1)) if (s := source_of(int(n)))})
+        return f" ⟦{','.join(map(str, nums))}⟧" if nums else ""
+
+    marked = CITE.sub(mark, text)
+    for n in used:  # cited in "used" but not in the text: still a source, just without a link in the text
+        source_of(n)
+    plain = re.sub(r" ?⟦[\d,]+⟧", "", marked)
+    return marked, plain, [(iid, starts[iid]) for iid in order]
 
 
 SOURCE_NAMES = {"instagram": "Instagram", "youtube": "YouTube", "facebook": "Facebook", "device": "your phone"}
@@ -293,8 +326,9 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
         question = plan.question or body.question
         # Search with every query the plan made, not just one, so related saves aren't missed.
         hits: dict[tuple, dict] = {}
-        for q in ([question] + plan.queries)[:5]:
-            for h in store.search(uid, ai.embed_query(q), 15):
+        broad = plan.broad or plan.wants_all
+        for q in ([question] + plan.queries)[:7 if broad else 5]:
+            for h in store.search(uid, ai.embed_query(q), 20 if broad else 15):
                 hits.setdefault((h["item_id"], h["start"], h["text"][:80]), h)
         items: dict[str, dict] = {}
         for iid in dict.fromkeys(h["item_id"] for h in hits.values()):
@@ -307,13 +341,13 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
                 notes.append(f"From \"{items[h['item_id']]['title']}\" at {h['start']}s\n{h['text']}")
                 refs.append((h["item_id"], h["start"]))
         # Go wider than the closest matches: other saves in the same collections, or every save for
-        # "list all" questions, as one line each.
+        # "list all" and planning questions, as one line each.
         wanted = {c for it in items.values() for c in (it.get("collections") or [])}
-        if plan.wants_all or wanted:
+        if broad or wanted:
             for it in store.list_items(uid, 400, None):
-                if it["status"] != "ready" or it["id"] in items and not plan.wants_all:
+                if it["status"] != "ready" or it["id"] in items and not broad:
                     continue
-                if plan.wants_all or wanted & set(it.get("collections") or []):
+                if broad or wanted & set(it.get("collections") or []):
                     items.setdefault(it["id"], it)
                     places = "; ".join(p["name"] for p in it.get("places") or [])
                     notes.append(f"Saved item \"{it['title']}\" ({SOURCE_NAMES.get(it['source'], 'web')}): "
@@ -324,15 +358,13 @@ def create_app(cfg: Settings | None = None, ai=None, store=None, media=None) -> 
         web = ai.web(question, plan.language) if body.web and plan.needs_web else None
         if not notes:
             return {"found": False, "answer": "I couldn't find that in your saved items.", "sources": [], "web": web}
-        a = ai.answer(question, notes[:250], plan.language)
-        sources: dict[str, dict] = {}
-        for n in a.used if a.found else []:
-            if 1 <= n <= len(refs):  # only ever cite notes we actually supplied
-                iid, start = refs[n - 1]
-                sources.setdefault(iid, {"item": public(items[iid]), "start": start})
-        if a.found and not sources:  # an answer with no source isn't from the saved items
+        a = ai.answer(question, notes[:300], plan.language, deep=broad)
+        marked, plain, cited = link_citations(a.answer, a.used, refs[:300]) if a.found else (a.answer, a.answer, [])
+        if a.found and not cited:  # an answer with no source isn't from the saved items
             return {"found": False, "answer": "I couldn't find that in your saved items.", "sources": [], "web": web}
-        return {"found": a.found, "answer": a.answer, "sources": list(sources.values()), "web": web}
+        sources = [{"item": public(items[iid]), "start": start} for iid, start in cited]
+        # "answer" stays plain for older app versions; "answer_marked" has ⟦1,2⟧ where the app shows links.
+        return {"found": a.found, "answer": plain, "answer_marked": marked, "sources": sources, "web": web}
 
     if dev:
         from fastapi.responses import FileResponse

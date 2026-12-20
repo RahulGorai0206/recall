@@ -37,6 +37,9 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,6 +148,55 @@ private fun Mine(text: String, modifier: Modifier) = Box(modifier.fillMaxWidth()
 }
 
 /**
+ * The answer with each citation as a small round numbered badge that opens that save, and **bold** shown as bold.
+ * The numbers match the source cards under the answer.
+ */
+@Composable
+private fun linkedAnswer(
+  text: String, sources: List<Source>, onOpen: (Source) -> Unit,
+): Pair<androidx.compose.ui.text.AnnotatedString, Map<String, androidx.compose.foundation.text.InlineTextContent>> {
+  val annotated = remember(text, sources) {
+    androidx.compose.ui.text.buildAnnotatedString {
+      val token = Regex("""⟦([\d,]+)⟧|\*\*(.+?)\*\*""")
+      var at = 0
+      for (m in token.findAll(text)) {
+        append(text.substring(at, m.range.first))
+        val numbers = m.groups[1]?.value
+        if (numbers != null) {
+          numbers.split(",").mapNotNull { it.toIntOrNull() }.filter { it in 1..sources.size }.forEach { n ->
+            append("\u2009")
+            appendInlineContent("cite-$n", "[$n]")
+          }
+        } else {
+          withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(m.groups[2]!!.value) }
+        }
+        at = m.range.last + 1
+      }
+      append(text.substring(at))
+    }
+  }
+  val badges = sources.indices.associate { i ->
+    val n = i + 1
+    "cite-$n" to androidx.compose.foundation.text.InlineTextContent(
+      androidx.compose.ui.text.Placeholder(
+        androidx.compose.ui.unit.TextUnit(if (n < 10) 18f else 24f, androidx.compose.ui.unit.TextUnitType.Sp),
+        androidx.compose.ui.unit.TextUnit(18f, androidx.compose.ui.unit.TextUnitType.Sp),
+        androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter,
+      ),
+    ) {
+      Box(
+        Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+          .clickable(onClickLabel = "Open source $n") { onOpen(sources[i]) },
+        Alignment.Center,
+      ) {
+        Text("$n", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
+      }
+    }
+  }
+  return annotated to badges
+}
+
+/**
  * Press and hold to copy: the message sinks a little, the phone gives a short buzz, and a Copy menu opens.
  * Android 13 and later confirm the copy themselves; older versions get a short note.
  */
@@ -186,9 +238,10 @@ private fun Theirs(m: Message, onOpen: (Source) -> Unit, modifier: Modifier) {
   val reveal = remember { Animatable(if (done) 1f else 0f) }
   LaunchedEffect(m.id) { if (!done) { reveal.animateTo(1f, tween(650, easing = LinearEasing)); done = true } }
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val (linked, badges) = linkedAnswer(m.marked ?: m.text, m.sources, onOpen)
     Copyable(m.text) {
     Text(
-      m.text, style = MaterialTheme.typography.bodyLarge,
+      linked, style = MaterialTheme.typography.bodyLarge, inlineContent = badges,
       color = if (m.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
       modifier = Modifier.padding(end = 24.dp)
         .graphicsLayer { compositingStrategy = if (reveal.value < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
@@ -206,7 +259,7 @@ private fun Theirs(m: Message, onOpen: (Source) -> Unit, modifier: Modifier) {
     }
     if (m.sources.isNotEmpty()) {
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(m.sources, key = { it.item.id }) { SourceCard(it, "ask-${m.id}-${it.item.id}") { onOpen(it) } }
+        itemsIndexed(m.sources, key = { _, s -> s.item.id }) { i, s -> SourceCard(s, i + 1) { onOpen(s) } }
       }
     }
     m.web?.let { WebBlock(it) }
@@ -259,14 +312,21 @@ private fun WebBlock(web: com.rahulgorai.recall.data.WebAnswer) {
 }
 
 @Composable
-private fun SourceCard(s: Source, key: String, onClick: () -> Unit) {
+private fun SourceCard(s: Source, number: Int, onClick: () -> Unit) {
   val touch = remember { MutableInteractionSource() }
   Row(
     Modifier.pressScale(touch).width(268.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainer)
       .clickable(touch, null, onClick = onClick).padding(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Box(Modifier.size(56.dp, 68.dp).clip(RoundedCornerShape(14.dp))) { Artwork(s.item, Modifier.fillMaxSize()) }
+    Box(Modifier.size(56.dp, 68.dp).clip(RoundedCornerShape(14.dp))) {
+      Artwork(s.item, Modifier.fillMaxSize())
+      // The same number the answer uses where it cites this save.
+      Text(
+        "$number", Modifier.padding(4.dp).background(MaterialTheme.colorScheme.primary, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
+        color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium,
+      )
+    }
     Column(Modifier.padding(horizontal = 12.dp)) {
       Text(s.item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
       Text(

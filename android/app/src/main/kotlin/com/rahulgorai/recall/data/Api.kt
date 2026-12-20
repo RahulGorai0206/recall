@@ -53,6 +53,8 @@ data class NewItem(
 )
 @Serializable data class Reply(
   val found: Boolean, val answer: String, val sources: List<Source> = emptyList(), val web: WebAnswer? = null,
+  /** The answer with "⟦1,2⟧" where it cites sources 1 and 2, so they can be shown as links. */
+  val answer_marked: String? = null,
 )
 @Serializable data class ReadAll(val count: Int = 0)
 
